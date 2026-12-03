@@ -750,6 +750,25 @@ void test_mouse_wheel_pointer() {
     CHECK_EQ(y, 251);
     p.reset();
     CHECK(!p.stick(30.f, x, y));
+
+    // Mouse -> idle -> keyboard -> fresh mouse, within one open wheel.
+    p.sample(6, 100.f, 0.f, 30.f);
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(x, 251);
+    p.sample(7, 0.f, 0.f, 30.f);
+    CHECK(p.stick(30.f, x, y)); // keep the mouse direction while idle
+    p.sample(8, 0.f, 0.f, 30.f, true);
+    CHECK(!p.stick(30.f, x, y)); // WASD's mapped stick can take over
+    p.sample(8, 100.f, 0.f, 30.f);
+    CHECK(!p.stick(30.f, x, y)); // repeated poll cannot steal this tick
+    p.sample(9, 0.f, 100.f, 30.f, true);
+    CHECK(!p.stick(30.f, x, y)); // held direction key wins over motion
+    p.sample(10, 0.f, 0.f, 30.f);
+    CHECK(!p.stick(30.f, x, y)); // no stale mouse direction on key release
+    p.sample(11, -100.f, 0.f, 30.f);
+    CHECK(p.stick(30.f, x, y)); // fresh mouse direction resumes
+    CHECK_EQ(x, 3);
+    CHECK_EQ(y, 128);
 }
 
 void test_eqs_controller_report() {

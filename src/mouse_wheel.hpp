@@ -22,7 +22,17 @@ class MouseWheelPointer {
 public:
     void reset() { x_ = y_ = 0.f; sampled_ = false; }
     // The port can read the pad several times within one input tick.
-    void sample(std::uint32_t tick, float dx, float dy, float dead_zone) {
+    void sample(std::uint32_t tick, float dx, float dy, float dead_zone,
+                bool keyboard_direction = false) {
+        // Explicit keyboard input wins immediately, even over a previously
+        // selected mouse direction. Consume this tick's motion so repeated
+        // pad polls cannot reapply it behind the keyboard's back.
+        if (keyboard_direction) {
+            x_ = y_ = 0.f;
+            last_tick_ = tick;
+            sampled_ = true;
+            return;
+        }
         if (sampled_ && tick == last_tick_) return;
         last_tick_ = tick;
         sampled_ = true;

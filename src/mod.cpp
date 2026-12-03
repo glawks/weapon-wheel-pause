@@ -60,7 +60,7 @@ struct KeyboardWheelBindings {
     bool loaded = false;
     bool capture = true;
     float dead_zone = 30.f;
-    std::vector<int> quick, previous, next;
+    std::vector<int> quick, previous, next, movement;
 };
 KeyboardWheelBindings g_keyboard;
 bool g_keyboard_freeze = false;
@@ -89,6 +89,9 @@ void refresh_keyboard_bindings() {
             else if (setting.key == "first_person") first = setting.value;
             else if (setting.key == "aim") aim = setting.value;
             else if (setting.key == "crouch") crouch = setting.value;
+            else if (setting.key == "move_forward" || setting.key == "move_back" ||
+                     setting.key == "move_left" || setting.key == "move_right")
+                append_binds(g_keyboard.movement, setting.value);
             else if (setting.key == "capture_cursor") g_keyboard.capture =
                 setting.value != "false" && setting.value != "0";
             else if (setting.key == "quick_select_dead_zone") {
@@ -148,7 +151,12 @@ void restore_keyboard_wheel(std::uint32_t report, std::int32_t size) {
         g_mod->capture_mouse(true);
         g_mouse_capture_requested = true;
     }
-    g_mouse_pointer.sample(input.tick(), input.mouse_dx(), input.mouse_dy(), g_keyboard.dead_zone);
+    // Direction keys take precedence over a previously accumulated mouse
+    // direction. Leave the mapped keyboard stick alone, and let the next
+    // mouse movement start a fresh direction when the keys are released.
+    const bool keyboard_direction = bind_held(input, g_keyboard.movement);
+    g_mouse_pointer.sample(input.tick(), input.mouse_dx(), input.mouse_dy(),
+                           g_keyboard.dead_zone, keyboard_direction);
     auto memory = g_mod->memory();
     const auto before = memory.read<std::uint8_t>(report + 1);
     const auto after = eqs_restore_keyboard_report(before, true,
@@ -411,4 +419,4 @@ extern "C" __declspec(dllexport) int openrac_weapon_wheel_pause_eqs_bridge() {
     return g_mod != nullptr;
 }
 #endif
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.9", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.10", load)
