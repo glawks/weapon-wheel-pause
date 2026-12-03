@@ -14,11 +14,9 @@ namespace npfonts {
 struct Glyph { int x,y,w,h,left,top; float advance; };
 struct Atlas { int w=0,h=0,line=0; const Glyph* glyphs=nullptr; const unsigned char* runs=nullptr; std::size_t size=0; };
 }
-#if __has_include("nativeplus_fonts_generated.h")
 #include "nativeplus_fonts_generated.h"
-#else
-namespace npfonts { inline constexpr Atlas oxanium{}; }
-#endif
+static_assert(npfonts::oxanium.w > 0 && npfonts::oxanium.h > 0 && npfonts::oxanium.line > 0,
+              "Oxanium atlas must be present in the build");
 namespace gc_weapon_wheel {
 class OverlayLabel {
     struct Snapshot { float x=0,y=0; unsigned fade=0; std::string message; };
@@ -90,7 +88,7 @@ public:
             { std::lock_guard<std::mutex> guard(mutex); ready=registered; }
             if(!registered) {mod.overlay_image_destroy(image);image=0;}
         }
-        mod.info(std::string("Weapon Wheel Pause dev.5: Oxanium overlay ")+(ready?"ready":"unavailable; native text fallback"));
+        mod.info(std::string("Weapon Wheel Pause dev.6: Oxanium overlay ")+(ready?"ready":"unavailable; native text fallback"));
     }
     bool publish(float x,float y,unsigned fade,const std::string& message) {
         std::lock_guard<std::mutex> guard(mutex);

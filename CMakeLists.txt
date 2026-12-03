@@ -77,7 +77,7 @@ set_target_properties(weapon_wheel_pause PROPERTIES CXX_STANDARD 17 CXX_STANDARD
 
 # Same pinned Oxanium atlas generation as EQS dev.15 / Native+.
 # SDK 1.42 headers expose overlay images; runtime API 1.39 still uses native fallback.
-find_package(Python3 COMPONENTS Interpreter QUIET)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(FONT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-fonts")
 file(MAKE_DIRECTORY "${FONT_DIR}")
 file(REMOVE "${FONT_DIR}/nativeplus_fonts_generated.h" "${FONT_DIR}/oxanium-OFL.txt")
@@ -86,10 +86,10 @@ if(Python3_Interpreter_FOUND)
     --output "${FONT_DIR}/nativeplus_fonts_generated.h" RESULT_VARIABLE FONT_RESULT)
   if(NOT FONT_RESULT EQUAL 0)
     file(REMOVE "${FONT_DIR}/nativeplus_fonts_generated.h")
-    message(WARNING "Oxanium generation failed; native label fallback")
+    message(FATAL_ERROR "Oxanium generation failed; refusing to build an empty font")
   endif()
 else()
-  message(WARNING "Python unavailable; native label fallback")
+  message(FATAL_ERROR "Python required for Oxanium font generation")
 endif()
 target_include_directories(weapon_wheel_pause PRIVATE "${FONT_DIR}")
 

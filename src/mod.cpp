@@ -251,4 +251,4 @@ extern "C" __declspec(dllexport) int openrac_weapon_wheel_pause_eqs_bridge() {
     return g_mod != nullptr;
 }
 #endif
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.5", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.6", load)
