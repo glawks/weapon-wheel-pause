@@ -14,6 +14,7 @@
 
 #include "gc/rac1_shim.hpp"
 #include "layout.hpp"
+#include "mouse_wheel.hpp"
 
 namespace {
 
@@ -717,6 +718,38 @@ void test_fades_and_commit() {
     }
     CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), 0x10);
     CHECK_EQ(f.rd<std::int32_t>(f.d.ammo + 4 * 0x10), 40);
+}
+
+void test_mouse_wheel_pointer() {
+    gcw::MouseWheelPointer p;
+    std::uint8_t x = 0x80, y = 0x80;
+    CHECK(!p.stick(30.f, x, y));
+    p.sample(1, 15.f, 0.f, 30.f);
+    p.sample(1, 15.f, 0.f, 30.f); // same input tick is not counted twice
+    CHECK(!p.stick(30.f, x, y));
+    p.sample(2, 20.f, 0.f, 30.f);
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(x, 251);
+    CHECK_EQ(y, 128);
+    p.reset();
+    p.sample(3, 0.f, -100.f, 30.f);
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(x, 128);
+    CHECK_EQ(y, 3);
+    p.sample(4, 0.f, 120.f, 30.f); // reversal after bounded accumulation
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(y, 251);
+    p.reset();
+    p.sample(5, -40.f, -40.f, 30.f);
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(x, y);
+    CHECK(x < 48);
+    p.reset();
+    p.sample(5, 0.f, 100.f, 60.f); // new opening and custom dead zone
+    CHECK(p.stick(60.f, x, y));
+    CHECK_EQ(y, 251);
+    p.reset();
+    CHECK(!p.stick(30.f, x, y));
 }
 
 void test_eqs_controller_report() {
@@ -1465,6 +1498,7 @@ int main() {
     test_dpad_neighbours();
     test_fades_and_commit();
     test_draw();
+    test_mouse_wheel_pointer();
     test_eqs_controller_report();
     test_eqs_paused_page_commit();
     test_paused_path();

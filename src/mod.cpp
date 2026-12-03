@@ -35,6 +35,7 @@
 #include "gc/rac1_shim.hpp"
 #include "layout.hpp"
 #include "overlay_label.hpp"
+#include "mouse_wheel.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -57,10 +58,14 @@ gc::Shim& layer() { return gc::shim(); }
 
 struct KeyboardWheelBindings {
     bool loaded = false;
+    bool capture = true;
+    float dead_zone = 30.f;
     std::vector<int> quick, previous, next;
 };
 KeyboardWheelBindings g_keyboard;
 bool g_keyboard_freeze = false;
+bool g_mouse_capture_requested = false;
+gcw::MouseWheelPointer g_mouse_pointer;
 
 void append_binds(std::vector<int>& out, std::string_view value) {
     for (std::size_t i = 0; i < value.size();) {
@@ -84,6 +89,14 @@ void refresh_keyboard_bindings() {
             else if (setting.key == "first_person") first = setting.value;
             else if (setting.key == "aim") aim = setting.value;
             else if (setting.key == "crouch") crouch = setting.value;
+            else if (setting.key == "capture_cursor") g_keyboard.capture =
+                setting.value != "false" && setting.value != "0";
+            else if (setting.key == "quick_select_dead_zone") {
+                try {
+                    const float zone = std::stof(setting.value);
+                    if (std::isfinite(zone)) g_keyboard.dead_zone = std::clamp(zone, 5.f, 200.f);
+                } catch (const std::exception&) {}
+            }
         }
         if (!has_quick) {
             g_mod->warn("WWP keyboard: built-in keyboard-mouse bindings unavailable");
@@ -105,20 +118,50 @@ bool bind_held(const openrac::Input& input, const std::vector<int>& binds) {
     return false;
 }
 void restore_keyboard_wheel(std::uint32_t report, std::int32_t size) {
-    const bool frozen = layer().in_wheel_freeze();
-    if (!frozen) { g_keyboard_freeze = false; return; }
+    const bool frozen = g_mod->loaded_level() >= 0 && layer().in_wheel_freeze();
+    if (!frozen) {
+        g_keyboard_freeze = false;
+        g_mouse_pointer.reset();
+        // On the return to play the built-in keyboard-mouse mod owns capture
+        // again. Do not undo its request from this very same pad poll.
+        if (g_mouse_capture_requested && g_mod->play_status().phase != OPENRAC_PLAY_PLAYING)
+            g_mod->capture_mouse(false);
+        g_mouse_capture_requested = false;
+        return;
+    }
     if (!g_keyboard_freeze) {
         refresh_keyboard_bindings();
+        g_mouse_pointer.reset();
         g_keyboard_freeze = true;
     }
     if (!g_keyboard.loaded || !g_mod->has_input()) return;
     const auto input = g_mod->input();
-    if (!input.focused() || input.overlay() || !bind_held(input, g_keyboard.quick)) return;
+    if (!input.focused() || input.overlay() || !bind_held(input, g_keyboard.quick)) {
+        g_mouse_pointer.reset();
+        if (g_mouse_capture_requested) g_mod->capture_mouse(false);
+        g_mouse_capture_requested = false;
+        return;
+    }
+    // The built-in mod releases its cursor in the dialog context. Restore
+    // capture only during our own keyboard-held wheel, respecting its setting.
+    if (g_keyboard.capture) {
+        g_mod->capture_mouse(true);
+        g_mouse_capture_requested = true;
+    }
+    g_mouse_pointer.sample(input.tick(), input.mouse_dx(), input.mouse_dy(), g_keyboard.dead_zone);
     auto memory = g_mod->memory();
     const auto before = memory.read<std::uint8_t>(report + 1);
     const auto after = eqs_restore_keyboard_report(before, true,
         bind_held(input, g_keyboard.previous), bind_held(input, g_keyboard.next));
     memory.write<std::uint8_t>(report + 1, after);
+    if (size >= 6) {
+        std::uint8_t x = 0x80, y = 0x80;
+        if (g_mouse_pointer.stick(g_keyboard.dead_zone, x, y)) {
+            memory.write<std::uint8_t>(report + 4, x);
+            memory.write<std::uint8_t>(report + 5, y);
+            layer().log_once("eqs mouse direction", "WWP keyboard: mouse Quick Select direction active");
+        }
+    }
     // Match the button pressures in OpenRAC's 18-byte report.
     if (size >= 18) {
         if (!(after & 0x10u)) memory.write<std::uint8_t>(report + 10, 0xff);
@@ -368,4 +411,4 @@ extern "C" __declspec(dllexport) int openrac_weapon_wheel_pause_eqs_bridge() {
     return g_mod != nullptr;
 }
 #endif
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.8", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.9", load)
