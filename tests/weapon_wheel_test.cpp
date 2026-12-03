@@ -4,6 +4,7 @@
 // a game memory filled with a quick select's words and tables at the disc's addresses, and fake
 // game functions that do what Ratchet & Clank's do with them (mode_freeze_init, queue_animation_update
 // and update_hud_elements on one HUD record, the sound and music calls counted, the draws recorded).
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -761,10 +762,16 @@ void test_eqs_paused_page_commit() {
     f.texts.clear();
     gc::shim().selector_draw(kRecord);
     CHECK_EQ(label_calls, 1);
-    CHECK_EQ(label_clears, 1);
+    CHECK_EQ(label_clears, 0);
     CHECK(std::none_of(f.texts.begin(), f.texts.end(), [](const Text& t) {
         return t.text.find("PAGE") != std::string::npos;
     }));
+    // A refused overlay must still use the native text and clear the previous snapshot.
+    gc::shim().game.eqs_label = [](int, int, unsigned, const char*) { return false; };
+    f.texts.clear();
+    gc::shim().selector_draw(kRecord);
+    CHECK_EQ(label_clears, 1);
+    CHECK(!f.texts.empty() && f.texts.back().text == "L1   PAGE 2 / 2   R1");
     // Do not retain callbacks capturing this test's stack across subsequent frames.
     gc::shim().game.eqs_label = {};
     gc::shim().game.eqs_label_clear = {};

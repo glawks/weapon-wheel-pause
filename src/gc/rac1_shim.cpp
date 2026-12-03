@@ -978,10 +978,11 @@ void Shim::selector_update(std::uint32_t record) {
 // rac1.hud.quick_select.draw: Going Commando's weapon_wheel_draw.
 int Shim::selector_draw(std::uint32_t record) {
     const Memory& m = game.memory;
-    if (game.eqs_label_clear) game.eqs_label_clear();
     if (std::find(m_refused.begin(), m_refused.end(), record) != m_refused.end()) {
+        if (game.eqs_label_clear) game.eqs_label_clear();
         return m.read<std::int32_t>(record + kRecordWidth);
     }
+    bool overlay_published = false;
     rebuild_pages();
     eqs_wheel_page_v2 page{};
     const bool supplied = eqs_snapshot(EQS_WHEEL_DRAW, record, page);
@@ -1016,10 +1017,13 @@ int Shim::selector_draw(std::uint32_t record) {
                               page.page_index + 1, page.page_count);
             else
                 std::snprintf(label, sizeof label, "PAGE %u / %u", page.page_index + 1, page.page_count);
-            if (!game.eqs_label || !game.eqs_label(x, y, fade, label))
+            overlay_published = game.eqs_label && game.eqs_label(x, y, fade, label);
+            if (!overlay_published)
                 game.font_print_center(x, y, (fade * 16u << 24) | 0x00f0f0f0u, label, -1);
         }
     }
+    // Do not clear a valid snapshot before replacing it: the renderer can run concurrently.
+    if (!overlay_published && game.eqs_label_clear) game.eqs_label_clear();
     return result;
 }
 
