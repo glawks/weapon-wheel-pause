@@ -22,10 +22,10 @@ decompilation. The original MIT notice of Moritz Wallinger and glawks is kept in
 
 ## What's new in 2.0.1
 
-- Optional Expanded Quick Select (EQS 2.0 compatible bridge) on Windows. L1/R1 changes pages while the wheel is open, with an Oxanium page label matching EQS. EQS remains responsible for assignments; Weapon Wheel Pause owns its wheel and its label.
+- Optional Expanded Quick Select (EQS 2.0 dev.16 or newer service bridge) on all platforms with OpenRAC API 1.42+. L1/R1 changes pages while the wheel is open, with an Oxanium page label matching EQS. EQS remains responsible for assignments; Weapon Wheel Pause owns its wheel and its label.
 - Native keyboard-and-mouse Quick Select controls now work during the custom pause. The configured mouse/keyboard Quick Select binding holds the wheel; move the mouse or use the configured movement keys to select a weapon. Movement keys override the previous mouse direction until released, without reopening the wheel.
 - The configured first-person/aim and crouch bindings act as L1/R1 when EQS is active. The mouse dead zone and capture setting are respected.
-- No EQS dependency for standalone use. The optional bridge is currently Windows-only; Linux, macOS and Android builds provide the standalone wheel.
+- No EQS dependency for standalone use. The SDK service API discovers both mods after loading without OS-specific library discovery. Both mods need the new service build for integration.
 
 ## Installation
 
@@ -53,7 +53,7 @@ Android ARM64.
 
 ## Requirements
 
-**OpenRAC mod interface 1.39 or newer**, with `rac1.level.update_play`, `rac1.freeze.update` and `rac1.freeze.draw` (introduced by [OpenRAC PR #863](https://github.com/OpenRAC/OpenRAC/pull/863)). The build pins SDK 1.42.0 in `sdk.lock`. The optional Oxanium overlay requires runtime API 1.41+ and falls back to the native label if unavailable.
+**OpenRAC mod interface 1.39 or newer**, with `rac1.level.update_play`, `rac1.freeze.update` and `rac1.freeze.draw` (introduced by [OpenRAC PR #863](https://github.com/OpenRAC/OpenRAC/pull/863)). The build pins SDK 1.42.0 in `sdk.lock`. EQS service integration requires runtime API 1.42+; older runtimes can use the standalone wheel. The Oxanium overlay requires API 1.41+.
 
 Ratchet & Clank PAL and NTSC-U.
 
@@ -76,7 +76,7 @@ Ratchet & Clank PAL and NTSC-U.
 
 ## Compatibility
 
-- **Expanded Quick Select**: optional Windows integration with the EQS 2.0 page-provider bridge; no dependency or page label when EQS is absent. Other platforms currently use standalone Weapon Wheel Pause.
+- **Expanded Quick Select**: optional platform-independent integration with the EQS 2.0 dev.16+ page service; no dependency or page label when EQS is absent. Cross-platform in-game verification is pending.
 - **Pause Weapon Wheel** (`pause-weapon-wheel`, glawks' earlier mod): conflicts (both replace the
   quick select and pause the game). The manifest says so.
 - **Gadget Quick Use**: untested together. It reads Triangle at pads, faucets and the Swingshot. A

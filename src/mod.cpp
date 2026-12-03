@@ -36,12 +36,7 @@
 #include "layout.hpp"
 #include "overlay_label.hpp"
 #include "mouse_wheel.hpp"
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+
 
 namespace {
 
@@ -51,6 +46,12 @@ namespace rac1 = openrac::rac1;
 
 openrac::Mod* g_mod = nullptr;
 gcw::OverlayLabel g_label;
+const eqs_wheel_service_v1* eqs_page_service = nullptr;
+bool owner_registered = false;
+int wheel_owner_ready() {
+    return owner_registered && eqs_page_service && eqs_page_service->page ? 1 : 0;
+}
+const eqs_wheel_owner_v1 wheel_owner{sizeof(eqs_wheel_owner_v1), wheel_owner_ready};
 bool g_report_valid = false;
 std::uint8_t g_report_high = 0xff;
 
@@ -294,19 +295,10 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
 
     // Discover EQS on demand: either mod may be loaded first.
     g.eqs_page = [](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
-        // The mapped report preserves the page controls in our custom freeze.
+        if (!wheel_owner_ready()) return 0;
         if (g_report_valid && (event == EQS_WHEEL_BEGIN || event == EQS_WHEEL_UPDATE))
             held = eqs_report_buttons(held, g_report_high);
-#ifdef _WIN32
-        for (const auto name : {L"expanded_quick_select.dll", L"libexpanded_quick_select.dll"}) {
-            if (const auto module = GetModuleHandleW(name)) {
-                const auto query = reinterpret_cast<eqs_wheel_page_fn>(
-                    GetProcAddress(module, "openrac_eqs_wheel_page_v2"));
-                if (query) return query(event, held, out);
-            }
-        }
-#endif
-        return 0;
+        return eqs_page_service->page(event, held, out);
     };
     g.eqs_label = [m, ntsc](int x, int y, unsigned fade, const char* label) {
         const auto lines = m->memory().read<std::int32_t>(m->relocate(ntsc ? 0x0013E504u : 0x0013E604u));
@@ -330,6 +322,18 @@ void load(openrac::Mod& mod) {
     connect_game(mod, ntsc);
     read_settings(mod);
     g_label.init(mod);
+    if (mod.has_services()) {
+        owner_registered = mod.provide(WWP_WHEEL_SERVICE, EQS_WHEEL_SERVICE_VERSION, wheel_owner);
+        if (owner_registered) {
+            mod.on_mods_loaded([&mod]() {
+                const auto* service = mod.service<eqs_wheel_service_v1>(EQS_WHEEL_SERVICE, EQS_WHEEL_SERVICE_VERSION);
+                if (service && service->size >= sizeof(eqs_wheel_service_v1) && service->page) {
+                    eqs_page_service = service;
+                    mod.info("Weapon Wheel Pause: EQS wheel-page service connected");
+                }
+            });
+        } else mod.warn("Weapon Wheel Pause: could not register EQS wheel-owner service");
+    }
     g_report_valid = false;
     mod.hook<rac1::Pad_ProcessReport>([ntsc](auto original, std::uint32_t pad,
                                             std::uint32_t report, std::int32_t size) {
@@ -390,9 +394,4 @@ void load(openrac::Mod& mod) {
 
 }  // namespace
 
-#ifdef _WIN32
-extern "C" __declspec(dllexport) int openrac_weapon_wheel_pause_eqs_bridge() {
-    return g_mod != nullptr;
-}
-#endif
 OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1", load)

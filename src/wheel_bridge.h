@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Optional Windows compatibility bridge: caller owns the wheel, EQS owns assignments.
-   Game thread only. Resolve from the already loaded module. */
+/* Optional platform-independent bridge: caller owns the wheel, EQS owns assignments.
+   Game thread only. Discover through OpenRAC's service API. */
 #ifndef OPENRAC_EQS_WHEEL_BRIDGE_H
 #define OPENRAC_EQS_WHEEL_BRIDGE_H
 #include <stdint.h>
@@ -24,4 +24,17 @@ static inline uint8_t eqs_restore_keyboard_report(uint8_t high, int quick_select
     const uint8_t buttons = (uint8_t)(0x10u | (previous ? 0x04u : 0u) | (next ? 0x08u : 0u));
     return (uint8_t)(high & ~buttons);
 }
+/* OpenRAC SDK 1.42 service ABI. Both tables live for the program lifetime.
+   The provider owns assignments; the owner owns wheel input and rendering. */
+#define EQS_WHEEL_SERVICE "expanded-quick-select/wheel-page"
+#define WWP_WHEEL_SERVICE "weapon-wheel-pause/eqs-wheel-owner"
+#define EQS_WHEEL_SERVICE_VERSION 1u
+typedef struct eqs_wheel_service_v1 {
+    uint32_t size;
+    eqs_wheel_page_fn page;
+} eqs_wheel_service_v1;
+typedef struct eqs_wheel_owner_v1 {
+    uint32_t size;
+    int (*ready)(void);
+} eqs_wheel_owner_v1;
 #endif

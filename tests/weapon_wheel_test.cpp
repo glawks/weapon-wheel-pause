@@ -771,6 +771,27 @@ void test_mouse_wheel_pointer() {
     CHECK_EQ(y, 128);
 }
 
+int service_test_ready() { return 1; }
+int service_test_page(uint32_t event, uint32_t held, eqs_wheel_page_v2* out) {
+    if (event == EQS_WHEEL_END) return 1;
+    if (!out || out->size < sizeof(*out)) return 0;
+    out->page_index = (held & 8u) ? 1 : 0;
+    out->page_count = 2;
+    return 1;
+}
+void test_service_tables() {
+    const eqs_wheel_owner_v1 owner{sizeof(owner), service_test_ready};
+    const eqs_wheel_service_v1 provider{sizeof(provider), service_test_page};
+    eqs_wheel_page_v2 page{};
+    page.size = sizeof(page);
+    CHECK_EQ(owner.ready(), 1);
+    CHECK_EQ(provider.page(EQS_WHEEL_BEGIN, 16, &page), 1);
+    CHECK_EQ(page.page_index, 0u);
+    CHECK_EQ(provider.page(EQS_WHEEL_UPDATE, 24, &page), 1);
+    CHECK_EQ(page.page_index, 1u);
+    CHECK_EQ(provider.page(EQS_WHEEL_END, 0, nullptr), 1);
+}
+
 void test_eqs_controller_report() {
     CHECK_EQ(eqs_restore_keyboard_report(0xff, 1, 0, 0), 0xef);
     CHECK_EQ(eqs_restore_keyboard_report(0xff, 1, 1, 0), 0xeb);
@@ -1518,6 +1539,7 @@ int main() {
     test_fades_and_commit();
     test_draw();
     test_mouse_wheel_pointer();
+    test_service_tables();
     test_eqs_controller_report();
     test_eqs_paused_page_commit();
     test_paused_path();
