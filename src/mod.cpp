@@ -32,6 +32,7 @@
 
 #include "gc/rac1_shim.hpp"
 #include "layout.hpp"
+#include "overlay_label.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -46,6 +47,7 @@ namespace gc = gc_weapon_wheel::gc;
 namespace rac1 = openrac::rac1;
 
 openrac::Mod* g_mod = nullptr;
+gcw::OverlayLabel g_label;
 
 gc::Shim& layer() { return gc::shim(); }
 
@@ -176,6 +178,12 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
 #endif
         return 0;
     };
+    g.eqs_label = [m, ntsc](int x, int y, unsigned fade, const char* label) {
+        const auto lines = m->memory().read<std::int32_t>(m->relocate(ntsc ? 0x0013E504u : 0x0013E604u));
+        const float sy = (lines == 448 || lines == 512) ? 448.f / lines : 1.f;
+        return g_label.publish(static_cast<float>(x), y * sy, fade, label);
+    };
+    g.eqs_label_clear = [] { g_label.clear(); };
     g.log = [m](const char* what) { m->warn(std::string("Weapon Wheel Pause: ") + what); };
     g.info = [m](const char* what) { m->info(std::string("Weapon Wheel Pause: ") + what); };
 }
@@ -191,6 +199,13 @@ void load(openrac::Mod& mod) {
     g_mod = &mod;
     connect_game(mod, ntsc);
     read_settings(mod);
+    g_label.init(mod);
+    mod.on_frame([] {
+        const auto status = g_mod->play_status();
+        if (g_mod->loaded_level() < 0 ||
+            (status.phase != OPENRAC_PLAY_PLAYING && status.phase != OPENRAC_PLAY_MENU))
+            g_label.clear();
+    });
 
     mod.hook<rac1::Level_UpdatePlay>([](auto original) {
         connect();
@@ -236,4 +251,4 @@ extern "C" __declspec(dllexport) int openrac_weapon_wheel_pause_eqs_bridge() {
     return g_mod != nullptr;
 }
 #endif
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.1", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.5", load)

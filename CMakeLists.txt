@@ -75,10 +75,35 @@ set_source_files_properties(src/gc/hero_update_button_hold_timers.c PROPERTIES
 openrac_add_mod(weapon_wheel_pause MANIFEST openrac-mod.json SOURCES src/mod.cpp ${gc_layer} ${gc_copied})
 set_target_properties(weapon_wheel_pause PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
+# Same pinned Oxanium atlas generation as EQS dev.15 / Native+.
+# SDK 1.42 headers expose overlay images; runtime API 1.39 still uses native fallback.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+set(FONT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated-fonts")
+file(MAKE_DIRECTORY "${FONT_DIR}")
+file(REMOVE "${FONT_DIR}/nativeplus_fonts_generated.h" "${FONT_DIR}/oxanium-OFL.txt")
+if(Python3_Interpreter_FOUND)
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_fonts.py"
+    --output "${FONT_DIR}/nativeplus_fonts_generated.h" RESULT_VARIABLE FONT_RESULT)
+  if(NOT FONT_RESULT EQUAL 0)
+    file(REMOVE "${FONT_DIR}/nativeplus_fonts_generated.h")
+    message(WARNING "Oxanium generation failed; native label fallback")
+  endif()
+else()
+  message(WARNING "Python unavailable; native label fallback")
+endif()
+target_include_directories(weapon_wheel_pause PRIVATE "${FONT_DIR}")
+
 # The notices of what is copied go in the package (and so the archive, which carries the files
 # named LICENSE* beside the manifest).
 get_target_property(weapon_wheel_pause_package weapon_wheel_pause OPENRAC_MOD_PACKAGE_DIR)
 configure_file(THIRD_PARTY_NOTICES.md "${weapon_wheel_pause_package}/LICENSE.THIRD_PARTY_NOTICES.md" COPYONLY)
+file(REMOVE "${weapon_wheel_pause_package}/LICENSE.Oxanium-OFL.txt")
+if(EXISTS "${FONT_DIR}/oxanium-OFL.txt")
+  add_custom_target(wwp_font_notice ALL
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${FONT_DIR}/oxanium-OFL.txt"
+      "${weapon_wheel_pause_package}/LICENSE.Oxanium-OFL.txt"
+    DEPENDS weapon_wheel_pause VERBATIM)
+endif()
 
 if(BUILD_TESTING)
   # The translation layer with the copied code, on a fake game.

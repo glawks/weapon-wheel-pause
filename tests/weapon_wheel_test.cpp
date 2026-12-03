@@ -747,7 +747,27 @@ void test_eqs_paused_page_commit() {
     CHECK_EQ(f.rd<std::int32_t>(f.d.page0_entries + 2*28 + 0x18), canonical);
     f.texts.clear();
     gc::shim().selector_draw(kRecord);
-    CHECK(!f.texts.empty() && f.texts.back().text == "L1  PAGE 2 / 2  R1");
+    CHECK(!f.texts.empty() && f.texts.back().text == "L1   PAGE 2 / 2   R1");
+    int label_calls = 0, label_clears = 0;
+    gc::shim().game.eqs_label = [&](int x, int y, unsigned fade, const char* label) {
+        ++label_calls;
+        CHECK_EQ(x, 256);
+        CHECK_EQ(y, 224 + 70 + 27);
+        CHECK_EQ(fade, 8u);
+        CHECK(std::string(label) == "L1   PAGE 2 / 2   R1");
+        return true;
+    };
+    gc::shim().game.eqs_label_clear = [&] { ++label_clears; };
+    f.texts.clear();
+    gc::shim().selector_draw(kRecord);
+    CHECK_EQ(label_calls, 1);
+    CHECK_EQ(label_clears, 1);
+    CHECK(std::none_of(f.texts.begin(), f.texts.end(), [](const Text& t) {
+        return t.text.find("PAGE") != std::string::npos;
+    }));
+    // Do not retain callbacks capturing this test's stack across subsequent frames.
+    gc::shim().game.eqs_label = {};
+    gc::shim().game.eqs_label_clear = {};
     for (int i = 0; i < 20 && gc::shim().in_wheel_freeze(); ++i) freeze(f, 0);
     for (int i = 0; i < 12; ++i) play(f, 0);
     CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), 0x11);

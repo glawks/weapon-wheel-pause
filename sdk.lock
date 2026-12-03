@@ -1,6 +1,1 @@
-{
-  "about": "The OpenRAC mod SDK this mod builds against: tools/fetch_sdk.py puts it in .sdk/, where CMakeLists.txt finds it. The mod needs three hook points no OpenRAC release has yet (rac1.level.update_play, rac1.freeze.update, rac1.freeze.draw): it is the SDK's source at OpenRAC's develop commit that added them (pull request #863, interface 1.39). Back to a release's url and sha256 once one has them.",
-  "version": "1.39.0",
-  "git": "https://github.com/OpenRAC/OpenRAC",
-  "commit": "be0351ce30e3f845150e843fae6ac6020d4152f7"
-}
+{"version": "1.42.0", "url": "https://github.com/OpenRAC/OpenRAC/releases/download/sdk-v1.42.0/openrac-mod-sdk-1.42.0.zip", "sha256": "f16093e5bc93a697be5a69bdf80c2cb87b9c8d8e2f0105af9d76cc0e8ee7bcf1"}

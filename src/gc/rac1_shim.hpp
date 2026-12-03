@@ -157,6 +157,9 @@ struct Game {
 
     // Optional EQS provider, absent in standalone play and fake game tests.
     std::function<int(uint32_t, uint32_t, eqs_wheel_page_v2*)> eqs_page;
+    // Optional local overlay. Never calls into EQS to render; false requests native fallback.
+    std::function<bool(int, int, unsigned, const char*)> eqs_label;
+    std::function<void()> eqs_label_clear;
 
     // The session log: a warning, and a line of information.
     std::function<void(const char*)> log;

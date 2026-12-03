@@ -138,3 +138,7 @@ Ratchet & Clank and Ratchet & Clank: Going Commando are trademarks of Sony Inter
 Entertainment, developed by Insomniac Games. This mod is not affiliated with or endorsed by
 either, and contains none of their code or assets: the decompiled code it copies is the
 decompilation projects' reconstruction, and the game runs from the player's own disc.
+
+## Optional EQS page label
+
+The Oxanium atlas generator is adapted from glawks' RAC2 Native+ (GPL-3.0-only), and the overlay adapter from Expanded Quick Select dev.15 (MIT, Copyright (c) 2026 glawks; MIT permission and disclaimer above). The Oxanium font is licensed under SIL OFL 1.1. The generator verifies the upstream Google Fonts font and notice by Git blob SHA; the font itself is not committed. Generated font data in the build is accompanied by LICENSE.Oxanium-OFL.txt. No font is required for the native fallback.

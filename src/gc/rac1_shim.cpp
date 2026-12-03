@@ -911,6 +911,7 @@ void Shim::eqs_begin(std::uint32_t record) {
     }
 }
 void Shim::eqs_end() {
+    if (game.eqs_label_clear) game.eqs_label_clear();
     if (m_eqs_active && game.eqs_page) game.eqs_page(EQS_WHEEL_END, 0, nullptr);
     m_eqs_active = false;
     m_eqs_record = 0;
@@ -977,6 +978,7 @@ void Shim::selector_update(std::uint32_t record) {
 // rac1.hud.quick_select.draw: Going Commando's weapon_wheel_draw.
 int Shim::selector_draw(std::uint32_t record) {
     const Memory& m = game.memory;
+    if (game.eqs_label_clear) game.eqs_label_clear();
     if (std::find(m_refused.begin(), m_refused.end(), record) != m_refused.end()) {
         return m.read<std::int32_t>(record + kRecordWidth);
     }
@@ -987,17 +989,36 @@ int Shim::selector_draw(std::uint32_t record) {
     ScopedEqsPage projection(game, m_level.at, page);
     fill_weapon_table();
     const int result = weapon_wheel_draw(reinterpret_cast<char*>(m.at(record)));
-    if (supplied && page.page_count > 1 && (page.page_index == 0 || projection.applied()) &&
+    if (supplied && (page.page_index == 0 || projection.applied()) &&
         game.font_print_center && game.hud_screen_position) {
+        const auto& a = m_level.at;
         int x = m.read<std::int32_t>(record + 0x50);
         int y = m.read<std::int32_t>(record + 0x54);
         game.hud_screen_position(record, x, y);
-        char label[40];
-        std::snprintf(label, sizeof label, "L1  PAGE %u / %u  R1",
-                      page.page_index + 1, page.page_count);
+        const int width = m.read<std::int32_t>(a.width);
+        const int height = m.read<std::int32_t>(a.height);
+        const int cx = m.read<std::int32_t>(a.center_x);
+        const int cy = m.read<std::int32_t>(a.center_y);
+        const float radius = m.read<float>(a.ring_radius);
+        const int rw = m.read<std::int32_t>(record + kRecordWidth);
+        const int rh = m.read<std::int32_t>(record + kRecordHeight);
         const auto fade = std::min<unsigned>(8, m.read<std::uint8_t>(record + kRecordFades));
-        game.font_print_center(x + 105, y + 190, (fade * 16u << 24) | 0x00f0f0f0u,
-                               label, -1);
+        if (fade && width > 0 && width <= 512 && height > 0 && height <= 512 &&
+            cx >= 0 && cx <= width && cy >= 0 && cy <= height &&
+            std::isfinite(radius) && radius > 0 && radius <= 256 &&
+            rw > 0 && rw <= 512 && rh > 0 && rh <= 512) {
+            // Same wheel-relative origin and label format as EQS dev.15.
+            x += (rw - width) / 2 + cx;
+            y += (rh - height) / 2 + cy + static_cast<int>(std::ceil(radius)) + 27;
+            char label[40];
+            if (page.page_count > 1)
+                std::snprintf(label, sizeof label, "L1   PAGE %u / %u   R1",
+                              page.page_index + 1, page.page_count);
+            else
+                std::snprintf(label, sizeof label, "PAGE %u / %u", page.page_index + 1, page.page_count);
+            if (!game.eqs_label || !game.eqs_label(x, y, fade, label))
+                game.font_print_center(x, y, (fade * 16u << 24) | 0x00f0f0f0u, label, -1);
+        }
     }
     return result;
 }
