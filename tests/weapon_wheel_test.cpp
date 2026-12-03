@@ -720,6 +720,12 @@ void test_fades_and_commit() {
 }
 
 void test_eqs_controller_report() {
+    CHECK_EQ(eqs_restore_keyboard_report(0xff, 1, 0, 0), 0xef);
+    CHECK_EQ(eqs_restore_keyboard_report(0xff, 1, 1, 0), 0xeb);
+    CHECK_EQ(eqs_restore_keyboard_report(0xff, 1, 0, 1), 0xe7);
+    CHECK_EQ(eqs_restore_keyboard_report(0xff, 0, 1, 1), 0xff);
+    CHECK_EQ(eqs_restore_keyboard_report(0xe7, 0, 0, 0), 0xe7);
+    CHECK_EQ(eqs_restore_keyboard_report(0xe7, 1, 1, 0), 0xe3);
     CHECK_EQ(eqs_report_buttons(0x100u, 0xff), 0x100u);
     CHECK_EQ(eqs_report_buttons(0x100u, 0xef), 0x110u);
     CHECK_EQ(eqs_report_buttons(0x10u, 0xe7), 0x18u);

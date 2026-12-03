@@ -18,4 +18,10 @@ static inline uint32_t eqs_report_buttons(uint32_t native_held, uint8_t report_h
     const uint32_t mask = 0x1cu;
     return (native_held & ~mask) | ((~(uint32_t)report_high) & mask);
 }
+// Restore only the gameplay bindings required by Quick Select during our freeze.
+static inline uint8_t eqs_restore_keyboard_report(uint8_t high, int quick_select, int previous, int next) {
+    if (!quick_select) return high;
+    const uint8_t buttons = (uint8_t)(0x10u | (previous ? 0x04u : 0u) | (next ? 0x08u : 0u));
+    return (uint8_t)(high & ~buttons);
+}
 #endif

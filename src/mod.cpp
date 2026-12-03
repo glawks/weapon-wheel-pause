@@ -26,6 +26,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "openrac/games/rac1.hpp"
 #include "openrac/mod.hpp"
@@ -52,6 +54,78 @@ bool g_report_valid = false;
 std::uint8_t g_report_high = 0xff;
 
 gc::Shim& layer() { return gc::shim(); }
+
+struct KeyboardWheelBindings {
+    bool loaded = false;
+    std::vector<int> quick, previous, next;
+};
+KeyboardWheelBindings g_keyboard;
+bool g_keyboard_freeze = false;
+
+void append_binds(std::vector<int>& out, std::string_view value) {
+    for (std::size_t i = 0; i < value.size();) {
+        const auto start = value.find_first_not_of(", ", i);
+        if (start == std::string_view::npos) break;
+        const auto end = value.find_first_of(", ", start);
+        const int bind = openrac::bind_from_name(value.substr(start, end == std::string_view::npos ? end : end-start));
+        if (bind != OPENRAC_BIND_NONE) out.push_back(bind);
+        if (end == std::string_view::npos) break;
+        i = end + 1;
+    }
+}
+void refresh_keyboard_bindings() {
+    g_keyboard = {};
+    for (const auto& entry : g_mod->mods()) {
+        if (entry.id != "keyboard-mouse") continue;
+        std::string quick, first, aim, crouch;
+        bool has_quick = false;
+        for (const auto& setting : g_mod->mod_settings(entry.index)) {
+            if (setting.key == "quick_select") { quick = setting.value; has_quick = true; }
+            else if (setting.key == "first_person") first = setting.value;
+            else if (setting.key == "aim") aim = setting.value;
+            else if (setting.key == "crouch") crouch = setting.value;
+        }
+        if (!has_quick) {
+            g_mod->warn("WWP keyboard: built-in keyboard-mouse bindings unavailable");
+            return;
+        }
+        append_binds(g_keyboard.quick, quick);
+        append_binds(g_keyboard.previous, first);
+        append_binds(g_keyboard.previous, aim);
+        append_binds(g_keyboard.next, crouch);
+        g_keyboard.loaded = true;
+        layer().log_once("eqs keyboard bindings", "WWP keyboard: Quick Select=" + quick +
+                         "; L1=" + first + "/" + aim + "; R1=" + crouch);
+        return;
+    }
+}
+bool bind_held(const openrac::Input& input, const std::vector<int>& binds) {
+    for (int bind : binds)
+        if (input.held(bind) || input.pressed(bind)) return true;
+    return false;
+}
+void restore_keyboard_wheel(std::uint32_t report, std::int32_t size) {
+    const bool frozen = layer().in_wheel_freeze();
+    if (!frozen) { g_keyboard_freeze = false; return; }
+    if (!g_keyboard_freeze) {
+        refresh_keyboard_bindings();
+        g_keyboard_freeze = true;
+    }
+    if (!g_keyboard.loaded || !g_mod->has_input()) return;
+    const auto input = g_mod->input();
+    if (!input.focused() || input.overlay() || !bind_held(input, g_keyboard.quick)) return;
+    auto memory = g_mod->memory();
+    const auto before = memory.read<std::uint8_t>(report + 1);
+    const auto after = eqs_restore_keyboard_report(before, true,
+        bind_held(input, g_keyboard.previous), bind_held(input, g_keyboard.next));
+    memory.write<std::uint8_t>(report + 1, after);
+    // Match the button pressures in OpenRAC's 18-byte report.
+    if (size >= 18) {
+        if (!(after & 0x10u)) memory.write<std::uint8_t>(report + 10, 0xff);
+        if (!(after & 0x04u)) memory.write<std::uint8_t>(report + 14, 0xff);
+        if (!(after & 0x08u)) memory.write<std::uint8_t>(report + 15, 0xff);
+    }
+}
 
 // "Hold before pausing": the HUD-open request's countdown, Going Commando's 4 frames or longer.
 int open_delay_frames(const std::string& choice) {
@@ -236,8 +310,10 @@ void load(openrac::Mod& mod) {
         // remapping, before the game's own reader (or EQS) filters input.
         if (pad == g_mod->relocate(gcw::disc_for(ntsc).pad)) {
             g_report_valid = report != 0 && size >= 2;
-            if (g_report_valid)
+            if (g_report_valid) {
+                restore_keyboard_wheel(report, size);
                 g_report_high = g_mod->memory().read<std::uint8_t>(report + 1);
+            }
         }
         original(pad, report, size);
     });
@@ -292,4 +368,4 @@ extern "C" __declspec(dllexport) int openrac_weapon_wheel_pause_eqs_bridge() {
     return g_mod != nullptr;
 }
 #endif
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.7", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.8", load)
