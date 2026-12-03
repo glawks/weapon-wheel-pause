@@ -1292,6 +1292,28 @@ void test_hold_timing() {
     CHECK_EQ(f.rd<std::int16_t>(f.d.hero + gcw::kHeroTapTimer), 20);
 }
 
+// A completed request can leave state 3 behind after the wheel closes.
+// The diagnostics must not report it again on each idle play tick.
+void test_completed_request_trace_once() {
+    Fake f;
+    f.opener = true;
+    f.rac1_timers = true;
+    set_up(f, true, true);
+    for (int i = 0; i < 30; ++i) play(f, 0);
+    hold_until_freeze(f);
+    CHECK_EQ(f.count_logs("done: the paused open"), 1);
+    for (int i = 0; i < 20 && f.rd<std::int32_t>(f.d.game_mode) == 4; ++i)
+        freeze(f, 0);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    gc_shim_hud_flag_b = 3; // reproduce the lingering terminal state
+    for (int i = 0; i < 120; ++i) play(f, 0);
+    CHECK_EQ(f.count_logs("done: the paused open"), 1);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    gc_shim_hud_flag_b = 0;
+    hold_until_freeze(f);
+    CHECK_EQ(f.count_logs("done: the paused open"), 2);
+}
+
 // The double tap's logs: a swap (from, to, its timers), and a second release that does not swap
 // and why.
 void test_double_tap_logs() {
@@ -1548,6 +1570,7 @@ int main() {
     test_level_callbacks();
     test_taps();
     test_hold_timing();
+    test_completed_request_trace_once();
     test_double_tap_logs();
     test_wheel_picks_then_double_tap();
     test_natural_double_tap();

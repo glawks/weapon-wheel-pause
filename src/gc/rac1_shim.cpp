@@ -713,11 +713,16 @@ void Shim::update_play(const std::function<void()>& original) {
 void Shim::trace_request(int before, bool held, bool swap_flag) {
     const int after = gc_shim_hud_flag_b;
     if (before == 0 && after == 0) {
+        m_request_trace.clear();
         return;
     }
     if (before == 0) {
         m_request_tick = m_play_ticks;
         m_request_trace.clear();
+    } else if (m_request_trace.empty()) {
+        // No pending trace: state 3 can persist after a completed request
+        // until the next press. Do not log that same completion every tick.
+        return;
     }
     char step[32];
     std::snprintf(step, sizeof step, " %d%d%c(%d,%d)", before, after, held ? 'H' : '-',
