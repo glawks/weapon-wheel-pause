@@ -48,6 +48,8 @@ namespace rac1 = openrac::rac1;
 
 openrac::Mod* g_mod = nullptr;
 gcw::OverlayLabel g_label;
+bool g_report_valid = false;
+std::uint8_t g_report_high = 0xff;
 
 gc::Shim& layer() { return gc::shim(); }
 
@@ -166,13 +168,40 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
     if (const auto f = optional_function<int (*)(float)>(mod, n.float_to_int)) g.float_to_int = f;
 
     // Discover EQS on demand: either mod may be loaded first.
-    g.eqs_page = [](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
+    g.eqs_page = [m](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
+        // Use the actual mapped controller report, not the gameplay-filtered
+        // button fields. The game can mask shoulders while in freeze mode.
+        const auto native_held = held;
+        if (g_report_valid && (event == EQS_WHEEL_BEGIN || event == EQS_WHEEL_UPDATE))
+            held = eqs_report_buttons(held, g_report_high);
+        static uint32_t last_buttons = 0xffffffffu;
+        static uint32_t last_page = 0xffffffffu;
 #ifdef _WIN32
         for (const auto name : {L"expanded_quick_select.dll", L"libexpanded_quick_select.dll"}) {
             if (const auto module = GetModuleHandleW(name)) {
                 const auto query = reinterpret_cast<eqs_wheel_page_fn>(
                     GetProcAddress(module, "openrac_eqs_wheel_page_v2"));
-                if (query) return query(event, held, out);
+                if (query) {
+                    const int result = query(event, held, out);
+                    if (event == EQS_WHEEL_END) {
+                        last_buttons = last_page = 0xffffffffu;
+                    } else if (event == EQS_WHEEL_BEGIN || event == EQS_WHEEL_UPDATE) {
+                        const uint32_t buttons = held & 0x1cu;
+                        const uint32_t page = result && out ? out->page_index : 0xffffffffu;
+                        if (event == EQS_WHEEL_BEGIN || buttons != last_buttons || page != last_page) {
+                            char line[192];
+                            std::snprintf(line, sizeof line,
+                                "WWP EQS input: event=%u native=%02X report=%02X held=%02X provider=%d page=%u/%u",
+                                event, native_held & 0x1cu, g_report_valid ? unsigned(g_report_high) : 0xffu,
+                                buttons, result, page == 0xffffffffu ? 0u : page + 1u,
+                                result && out ? out->page_count : 0u);
+                            m->info(line);
+                            last_buttons = buttons;
+                            last_page = page;
+                        }
+                    }
+                    return result;
+                }
             }
         }
 #endif
@@ -200,6 +229,18 @@ void load(openrac::Mod& mod) {
     connect_game(mod, ntsc);
     read_settings(mod);
     g_label.init(mod);
+    g_report_valid = false;
+    mod.hook<rac1::Pad_ProcessReport>([ntsc](auto original, std::uint32_t pad,
+                                            std::uint32_t report, std::int32_t size) {
+        // The port builds this active-low report after controller and keyboard
+        // remapping, before the game's own reader (or EQS) filters input.
+        if (pad == g_mod->relocate(gcw::disc_for(ntsc).pad)) {
+            g_report_valid = report != 0 && size >= 2;
+            if (g_report_valid)
+                g_report_high = g_mod->memory().read<std::uint8_t>(report + 1);
+        }
+        original(pad, report, size);
+    });
     mod.on_frame([] {
         const auto status = g_mod->play_status();
         if (g_mod->loaded_level() < 0 ||
@@ -251,4 +292,4 @@ extern "C" __declspec(dllexport) int openrac_weapon_wheel_pause_eqs_bridge() {
     return g_mod != nullptr;
 }
 #endif
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.6", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.7", load)

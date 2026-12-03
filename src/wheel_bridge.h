@@ -12,4 +12,10 @@ typedef struct eqs_wheel_page_v2 {
     int32_t native_ids[8];
 } eqs_wheel_page_v2;
 typedef int (*eqs_wheel_page_fn)(uint32_t event, uint32_t held_unmasked, eqs_wheel_page_v2* out);
+// PS2 report byte 1 holds Triangle (0x10), L1 (0x04) and R1 (0x08), active low.
+// RAC1's in-game button word uses those same bits in its low byte.
+static inline uint32_t eqs_report_buttons(uint32_t native_held, uint8_t report_high) {
+    const uint32_t mask = 0x1cu;
+    return (native_held & ~mask) | ((~(uint32_t)report_high) & mask);
+}
 #endif

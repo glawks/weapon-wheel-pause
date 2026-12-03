@@ -719,6 +719,14 @@ void test_fades_and_commit() {
     CHECK_EQ(f.rd<std::int32_t>(f.d.ammo + 4 * 0x10), 40);
 }
 
+void test_eqs_controller_report() {
+    CHECK_EQ(eqs_report_buttons(0x100u, 0xff), 0x100u);
+    CHECK_EQ(eqs_report_buttons(0x100u, 0xef), 0x110u);
+    CHECK_EQ(eqs_report_buttons(0x10u, 0xe7), 0x18u);
+    CHECK_EQ(eqs_report_buttons(0x10u, 0xeb), 0x14u);
+    CHECK_EQ(eqs_report_buttons(0x1cu, 0xff), 0u);
+}
+
 void test_eqs_paused_page_commit() {
     Fake f;
     set_up(f, true, true);
@@ -1451,6 +1459,7 @@ int main() {
     test_dpad_neighbours();
     test_fades_and_commit();
     test_draw();
+    test_eqs_controller_report();
     test_eqs_paused_page_commit();
     test_paused_path();
     test_gate_conditions();

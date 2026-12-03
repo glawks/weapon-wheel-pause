@@ -88,7 +88,7 @@ public:
             { std::lock_guard<std::mutex> guard(mutex); ready=registered; }
             if(!registered) {mod.overlay_image_destroy(image);image=0;}
         }
-        mod.info(std::string("Weapon Wheel Pause dev.6: Oxanium overlay ")+(ready?"ready":"unavailable; native text fallback"));
+        mod.info(std::string("Weapon Wheel Pause dev.7: Oxanium overlay ")+(ready?"ready":"unavailable; native text fallback"));
     }
     bool publish(float x,float y,unsigned fade,const std::string& message) {
         std::lock_guard<std::mutex> guard(mutex);
