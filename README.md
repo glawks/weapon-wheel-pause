@@ -20,6 +20,13 @@ Ratchet & Clank:
 decompilation. The original MIT notice of Moritz Wallinger and glawks is kept in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## What's new in 2.0.1
+
+- Optional Expanded Quick Select (EQS 2.0 compatible bridge) on Windows. L1/R1 changes pages while the wheel is open, with an Oxanium page label matching EQS. EQS remains responsible for assignments; Weapon Wheel Pause owns its wheel and its label.
+- Native keyboard-and-mouse Quick Select controls now work during the custom pause. The configured mouse/keyboard Quick Select binding holds the wheel; move the mouse or use the configured movement keys to select a weapon. Movement keys override the previous mouse direction until released, without reopening the wheel.
+- The configured first-person/aim and crouch bindings act as L1/R1 when EQS is active. The mouse dead zone and capture setting are respected.
+- No EQS dependency for standalone use. The optional bridge is currently Windows-only; Linux, macOS and Android builds provide the standalone wheel.
+
 ## Installation
 
 Install **Weapon Wheel Pause** using OpenRAC's **Mods** tab, or download the mod ZIP from the
@@ -46,11 +53,7 @@ Android ARM64.
 
 ## Requirements
 
-**OpenRAC with mod interface 1.39 and three new hook points**, `rac1.level.update_play`,
-`rac1.freeze.update` and `rac1.freeze.draw`, added by
-[OpenRAC pull request #863](https://github.com/OpenRAC/OpenRAC/pull/863) and in OpenRAC's develop,
-but not in a release yet. A game without them refuses the mod and says why. Until a release has
-them, `sdk.lock` pins the SDK of OpenRAC's develop commit that added them (`be0351ce`).
+**OpenRAC mod interface 1.39 or newer**, with `rac1.level.update_play`, `rac1.freeze.update` and `rac1.freeze.draw` (introduced by [OpenRAC PR #863](https://github.com/OpenRAC/OpenRAC/pull/863)). The build pins SDK 1.42.0 in `sdk.lock`. The optional Oxanium overlay requires runtime API 1.41+ and falls back to the native label if unavailable.
 
 Ratchet & Clank PAL and NTSC-U.
 
@@ -73,6 +76,7 @@ Ratchet & Clank PAL and NTSC-U.
 
 ## Compatibility
 
+- **Expanded Quick Select**: optional Windows integration with the EQS 2.0 page-provider bridge; no dependency or page label when EQS is absent. Other platforms currently use standalone Weapon Wheel Pause.
 - **Pause Weapon Wheel** (`pause-weapon-wheel`, glawks' earlier mod): conflicts (both replace the
   quick select and pause the game). The manifest says so.
 - **Gadget Quick Use**: untested together. It reads Triangle at pads, faucets and the Swingshot. A
@@ -134,6 +138,7 @@ run).
 ## Build
 
 ```sh
+python3 -m pip install ninja 'Pillow==12.3.0'
 python3 tools/fetch_sdk.py          # the SDK sdk.lock pins, into .sdk/
 cmake -S . -B build -G Ninja
 cmake --build build && ctest --test-dir build
@@ -145,11 +150,17 @@ selection, the d-pad, the commit, the draw, the pause from the hold to the relea
 conditions, the taps, double taps and holds at each "Hold before pausing", wheel picks followed by
 double taps, the 50/60 Hz scaling, each level's functions, and the watchdogs.
 
+Windows builds require ClangCL (the copied GNU C is not supported by MSVC's C compiler). From Visual Studio's developer environment, use `build.cmd` for a local ForgeDock-compatible build, or configure Ninja with `-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`.
+
+The build generates an Oxanium atlas from checksum-verified Google Fonts source and includes the SIL OFL notice. CI builds and packages all six platforms, validates the manifest and hooks, runs host tests where executable, and combines the platform ZIPs. A maintainer-pushed matching stable version tag publishes the release with GitHub artifact attestations for the final ZIPs and SHA256SUMS. Branch and PR builds do not publish releases.
+
 ## Credits
 
 - The original Weapon Wheel Pause, its idea and its earlier versions (1.x): Moritz Wallinger and
   glawks.
 - The Going Commando quick select port (2.0.0): Henning Berge.
+- EQS compatibility, Oxanium overlay and paused keyboard/mouse improvements (2.0.1): glawks.
+- Oxanium: the Oxanium Project Authors, SIL Open Font License 1.1 (included with the package).
 
 - Going Commando's code: [rac2-decomp](https://github.com/OpenRAC/rac2-decomp) (Kryštof "Lynder063"
   Malinda and its contributors; earlier llesieur99).

@@ -1,18 +1,58 @@
-name: EQS compatibility Windows test
+name: build
 on:
   push:
-    branches: [eqs-compatibility]
+    branches: [main, master, dev, android-dev, merged]
+    tags: ['v*']
+  pull_request:
   workflow_dispatch:
+
 permissions:
   contents: read
-concurrency:
-  group: weapon-wheel-pause-${{ github.ref }}
-  cancel-in-progress: true
+
 jobs:
+  preflight:
+    name: Verify manifest and SDK hooks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Fetch checksum-pinned OpenRAC SDK
+        run: python tools/fetch_sdk.py
+      - name: Validate native version and declared hooks
+        run: |
+          SDK=$(python tools/fetch_sdk.py)
+          python tests/release_preflight.py --sdk-header "$SDK/include/openrac/games/rac1.hpp"
+
   build:
-    if: github.ref == 'refs/heads/eqs-compatibility'
-    runs-on: windows-2025
-    timeout-minutes: 30
+    needs: preflight
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The C copied from Going Commando's decompilation (src/gc/*.c) is GNU C, which cl does not
+          # take: Visual Studio's clang-cl compiles it, and the C++ too.
+          - platform: windows-x86_64
+            runner: windows-2025
+            configure: -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+          - {platform: linux-x86_64, runner: ubuntu-22.04}
+          - {platform: linux-aarch64, runner: ubuntu-24.04-arm}
+          # Use Apple Silicon runners for both packages to avoid Intel runner queues.
+          - {platform: macos-arm64, runner: macos-15, arch: arm64}
+          # Cross-build Intel; do not require Rosetta to run its tests.
+          - {platform: macos-x86_64, runner: macos-15, arch: x86_64, skip_tests: true}
+          # Cross-compile with the Android NDK. We cannot execute device tests in this runner.
+          - platform: android-arm64
+            runner: ubuntu-24.04
+            configure: >-
+              -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake
+              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28
+            skip_tests: true
     defaults:
       run:
         shell: bash
@@ -23,9 +63,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Install Ninja and font generator dependencies
-        run: python -m pip install ninja 'Pillow>=10,<13'
+      - name: Install build and font dependencies
+        run: python -m pip install ninja 'Pillow==12.3.0'
       - name: Configure MSVC environment
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
@@ -35,10 +76,18 @@ jobs:
       - name: Download pinned OpenRAC SDK
         run: python tools/fetch_sdk.py
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+        run: |
+          ARCH=""
+          if [ -n "${{ matrix.arch }}" ]; then
+            ARCH="-DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0"
+          fi
+          TESTING=ON
+          if [ "${{ matrix.skip_tests }}" = "true" ]; then TESTING=OFF; fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING="$TESTING" $ARCH ${{ matrix.configure }}
       - name: Build
         run: cmake --build build --parallel
       - name: Test
+        if: ${{ !matrix.skip_tests }}
         run: ctest --test-dir build --output-on-failure
       - name: Package platform archive
         run: |
@@ -47,18 +96,113 @@ jobs:
           ls -la dist
           # Check OpenRAC's platform filename and the contained library.
           VERSION=$(python -c 'import json; print(json.load(open("openrac-mod.json"))["version"])')
-          ZIP="dist/weapon-wheel-pause-$VERSION-windows-x86_64.zip"
+          ZIP="dist/weapon-wheel-pause-$VERSION-${{ matrix.platform }}.zip"
           test -s "$ZIP"
-          python - "$ZIP" "windows-x86_64" <<'PY'
+          python - "$ZIP" "${{ matrix.platform }}" <<'PY'
           import sys, zipfile
           archive, platform = sys.argv[1:]
           with zipfile.ZipFile(archive) as z:
               names = set(z.namelist())
               assert "openrac-mod.json" in names, names
+              assert "LICENSE.Oxanium-OFL.txt" in names, names
+              assert "LICENSE.THIRD_PARTY_NOTICES.md" in names, names
               assert any(n.startswith(f"lib/{platform}/") and "weapon_wheel_pause" in n for n in names), names
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mod-windows-x86_64
+          name: mod-${{ matrix.platform }}
           path: dist/*.zip
           if-no-files-found: error
+
+  merge:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mod-*
+          path: dist
+          merge-multiple: true
+      - name: Combine platform packages
+        run: |
+          SDK=$(python tools/fetch_sdk.py)
+          VERSION=$(python -c 'import json; print(json.load(open("openrac-mod.json", encoding="utf-8"))["version"])')
+          python "$SDK/tools/package_mod.py" --merge dist/weapon-wheel-pause-"$VERSION"-*.zip -o dist/weapon-wheel-pause-"$VERSION".zip
+          for PLATFORM in windows-x86_64 linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64 android-arm64; do
+            test -s "dist/weapon-wheel-pause-$VERSION-$PLATFORM.zip"
+          done
+          test -s "dist/weapon-wheel-pause-$VERSION.zip"
+          (cd dist && sha256sum *.zip > SHA256SUMS && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mod-release
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    name: Publish new stable version
+    needs: merge
+    # Publish only when the maintainers explicitly push a version tag; never on PRs or branch updates.
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: weapon-wheel-pause-releases
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mod-release
+          path: dist
+      - name: Verify matching stable tag and release checksums
+        run: |
+          set -euo pipefail
+          VERSION=$(python -c 'import json; print(json.load(open("openrac-mod.json", encoding="utf-8"))["version"])')
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$GITHUB_REF" = "refs/tags/v$VERSION"
+          (cd dist && sha256sum --check SHA256SUMS)
+      - name: Attest final release ZIPs
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: 'dist/*.zip'
+      - name: Publish only when the manifest version is new and stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION=$(python -c 'import json; print(json.load(open("openrac-mod.json", encoding="utf-8"))["version"])')
+          TAG="v$VERSION"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "::error::Refusing to publish an experimental version from main: $VERSION"
+            exit 1
+          fi
+          for PLATFORM in windows-x86_64 linux-x86_64 linux-aarch64 macos-arm64 macos-x86_64 android-arm64; do
+            test -s "dist/weapon-wheel-pause-$VERSION-$PLATFORM.zip"
+          done
+          test -s "dist/weapon-wheel-pause-$VERSION.zip"
+          test -s "dist/SHA256SUMS"
+          (cd dist && sha256sum --check SHA256SUMS)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; preserving its tag, assets and metadata."
+            exit 0
+          fi
+          gh release create "$TAG" --title "Weapon Wheel Pause $TAG" --target "$GITHUB_SHA" \
+            --generate-notes --latest \
+            dist/weapon-wheel-pause-"$VERSION"-*.zip \
+            dist/weapon-wheel-pause-"$VERSION".zip dist/SHA256SUMS

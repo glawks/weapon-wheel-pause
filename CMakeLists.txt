@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(weapon_wheel_pause VERSION 2.0.0 LANGUAGES C CXX)
+project(weapon_wheel_pause VERSION 2.0.1 LANGUAGES C CXX)
 
 include(CTest)
 
@@ -17,7 +17,7 @@ if(NOT OpenRACMod_DIR)
   endif()
 endif()
 
-find_package(OpenRACMod 1.39 REQUIRED)
+find_package(OpenRACMod 1.42 REQUIRED)
 
 # Windows: GitHub's windows-2025 image pairs a Visual Studio whose C++ library asks for a newer Clang
 # than the clang-cl it ships (STL1000), depending on the image a run gets. The library's own switch
@@ -97,13 +97,11 @@ target_include_directories(weapon_wheel_pause PRIVATE "${FONT_DIR}")
 # named LICENSE* beside the manifest).
 get_target_property(weapon_wheel_pause_package weapon_wheel_pause OPENRAC_MOD_PACKAGE_DIR)
 configure_file(THIRD_PARTY_NOTICES.md "${weapon_wheel_pause_package}/LICENSE.THIRD_PARTY_NOTICES.md" COPYONLY)
-file(REMOVE "${weapon_wheel_pause_package}/LICENSE.Oxanium-OFL.txt")
-if(EXISTS "${FONT_DIR}/oxanium-OFL.txt")
-  add_custom_target(wwp_font_notice ALL
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${FONT_DIR}/oxanium-OFL.txt"
-      "${weapon_wheel_pause_package}/LICENSE.Oxanium-OFL.txt"
-    DEPENDS weapon_wheel_pause VERBATIM)
+if(NOT EXISTS "${FONT_DIR}/oxanium-OFL.txt")
+  message(FATAL_ERROR "Missing Oxanium SIL OFL notice")
 endif()
+configure_file("${FONT_DIR}/oxanium-OFL.txt"
+  "${weapon_wheel_pause_package}/LICENSE.Oxanium-OFL.txt" COPYONLY)
 
 if(BUILD_TESTING)
   # The translation layer with the copied code, on a fake game.

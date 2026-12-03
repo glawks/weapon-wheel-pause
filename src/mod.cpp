@@ -293,40 +293,16 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
     if (const auto f = optional_function<int (*)(float)>(mod, n.float_to_int)) g.float_to_int = f;
 
     // Discover EQS on demand: either mod may be loaded first.
-    g.eqs_page = [m](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
-        // Use the actual mapped controller report, not the gameplay-filtered
-        // button fields. The game can mask shoulders while in freeze mode.
-        const auto native_held = held;
+    g.eqs_page = [](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
+        // The mapped report preserves the page controls in our custom freeze.
         if (g_report_valid && (event == EQS_WHEEL_BEGIN || event == EQS_WHEEL_UPDATE))
             held = eqs_report_buttons(held, g_report_high);
-        static uint32_t last_buttons = 0xffffffffu;
-        static uint32_t last_page = 0xffffffffu;
 #ifdef _WIN32
         for (const auto name : {L"expanded_quick_select.dll", L"libexpanded_quick_select.dll"}) {
             if (const auto module = GetModuleHandleW(name)) {
                 const auto query = reinterpret_cast<eqs_wheel_page_fn>(
                     GetProcAddress(module, "openrac_eqs_wheel_page_v2"));
-                if (query) {
-                    const int result = query(event, held, out);
-                    if (event == EQS_WHEEL_END) {
-                        last_buttons = last_page = 0xffffffffu;
-                    } else if (event == EQS_WHEEL_BEGIN || event == EQS_WHEEL_UPDATE) {
-                        const uint32_t buttons = held & 0x1cu;
-                        const uint32_t page = result && out ? out->page_index : 0xffffffffu;
-                        if (event == EQS_WHEEL_BEGIN || buttons != last_buttons || page != last_page) {
-                            char line[192];
-                            std::snprintf(line, sizeof line,
-                                "WWP EQS input: event=%u native=%02X report=%02X held=%02X provider=%d page=%u/%u",
-                                event, native_held & 0x1cu, g_report_valid ? unsigned(g_report_high) : 0xffu,
-                                buttons, result, page == 0xffffffffu ? 0u : page + 1u,
-                                result && out ? out->page_count : 0u);
-                            m->info(line);
-                            last_buttons = buttons;
-                            last_page = page;
-                        }
-                    }
-                    return result;
-                }
+                if (query) return query(event, held, out);
             }
         }
 #endif
@@ -419,4 +395,4 @@ extern "C" __declspec(dllexport) int openrac_weapon_wheel_pause_eqs_bridge() {
     return g_mod != nullptr;
 }
 #endif
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1-dev.10", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1", load)

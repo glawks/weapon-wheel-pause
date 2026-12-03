@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 glawks
-"""Generate antialiased ASCII glyph atlases for Native+; no TTF is shipped.
+"""Generate the Oxanium ASCII glyph atlas for Weapon Wheel Pause; no TTF is shipped.
 Run at build time. Cache verified upstream sources and their license notices.
 """
 import argparse, hashlib, importlib, os, pathlib, subprocess, sys, urllib.request
@@ -30,8 +30,8 @@ def pillow(cache):
         importlib.invalidate_caches()
         try: from PIL import Image, ImageFont, ImageDraw
         except ImportError:
-            print('Native+: installing Pillow into font build cache',flush=True)
-            subprocess.run([sys.executable,'-m','pip','install','--disable-pip-version-check','--target',str(target),'Pillow>=10,<13'],check=True,timeout=90)
+            print('Weapon Wheel Pause: installing Pillow into font build cache',flush=True)
+            subprocess.run([sys.executable,'-m','pip','install','--disable-pip-version-check','--target',str(target),'Pillow==12.3.0'],check=True,timeout=90)
             sys.path_importer_cache.pop(str(target), None)
             importlib.invalidate_caches()
             from PIL import Image, ImageFont, ImageDraw
@@ -76,10 +76,10 @@ def main():
             else:
                 fontpath=fetch(cache,name+'.ttf',path,sha)
                 lic=fetch(cache,name+'-OFL.txt',path.rsplit('/',1)[0]+'/OFL.txt',license_sha)
-                licenses.append((name,lic.read_text(encoding='utf-8')))
-            lines.append(generate(fontpath,name,modules,name=='oxanium' and not a.local_test_font));print('Native+ atlas ready: '+name)
+                licenses.append((name,lic.read_bytes()))
+            lines.append(generate(fontpath,name,modules,name=='oxanium' and not a.local_test_font));print('Weapon Wheel Pause atlas ready: '+name)
         except Exception as e:
             raise RuntimeError('Oxanium atlas generation failed: '+str(e)) from e
     lines.append('}');out.write_text('\n'.join(lines)+'\n',encoding='utf-8')
-    for name,notice in licenses: (out.parent/(name+'-OFL.txt')).write_text(notice,encoding='utf-8')
+    for name,notice in licenses: (out.parent/(name+'-OFL.txt')).write_bytes(notice)
 if __name__=='__main__': main()

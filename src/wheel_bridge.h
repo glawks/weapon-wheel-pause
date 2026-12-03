@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Optional Windows test bridge: caller owns the wheel, EQS owns assignments.
+/* Optional Windows compatibility bridge: caller owns the wheel, EQS owns assignments.
    Game thread only. Resolve from the already loaded module. */
 #ifndef OPENRAC_EQS_WHEEL_BRIDGE_H
 #define OPENRAC_EQS_WHEEL_BRIDGE_H
