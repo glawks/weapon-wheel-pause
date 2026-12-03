@@ -4,6 +4,7 @@
 // a game memory filled with a quick select's words and tables at the disc's addresses, and fake
 // game functions that do what Ratchet & Clank's do with them (mode_freeze_init, queue_animation_update
 // and update_hud_elements on one HUD record, the sound and music calls counted, the draws recorded).
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +14,7 @@
 
 #include "gc/rac1_shim.hpp"
 #include "layout.hpp"
+#include "mouse_wheel.hpp"
 
 namespace {
 
@@ -718,6 +720,156 @@ void test_fades_and_commit() {
     CHECK_EQ(f.rd<std::int32_t>(f.d.ammo + 4 * 0x10), 40);
 }
 
+void test_mouse_wheel_pointer() {
+    gcw::MouseWheelPointer p;
+    std::uint8_t x = 0x80, y = 0x80;
+    CHECK(!p.stick(30.f, x, y));
+    p.sample(1, 15.f, 0.f, 30.f);
+    p.sample(1, 15.f, 0.f, 30.f); // same input tick is not counted twice
+    CHECK(!p.stick(30.f, x, y));
+    p.sample(2, 20.f, 0.f, 30.f);
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(x, 251);
+    CHECK_EQ(y, 128);
+    p.reset();
+    p.sample(3, 0.f, -100.f, 30.f);
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(x, 128);
+    CHECK_EQ(y, 3);
+    p.sample(4, 0.f, 120.f, 30.f); // reversal after bounded accumulation
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(y, 251);
+    p.reset();
+    p.sample(5, -40.f, -40.f, 30.f);
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(x, y);
+    CHECK(x < 48);
+    p.reset();
+    p.sample(5, 0.f, 100.f, 60.f); // new opening and custom dead zone
+    CHECK(p.stick(60.f, x, y));
+    CHECK_EQ(y, 251);
+    p.reset();
+    CHECK(!p.stick(30.f, x, y));
+
+    // Mouse -> idle -> keyboard -> fresh mouse, within one open wheel.
+    p.sample(6, 100.f, 0.f, 30.f);
+    CHECK(p.stick(30.f, x, y));
+    CHECK_EQ(x, 251);
+    p.sample(7, 0.f, 0.f, 30.f);
+    CHECK(p.stick(30.f, x, y)); // keep the mouse direction while idle
+    p.sample(8, 0.f, 0.f, 30.f, true);
+    CHECK(!p.stick(30.f, x, y)); // WASD's mapped stick can take over
+    p.sample(8, 100.f, 0.f, 30.f);
+    CHECK(!p.stick(30.f, x, y)); // repeated poll cannot steal this tick
+    p.sample(9, 0.f, 100.f, 30.f, true);
+    CHECK(!p.stick(30.f, x, y)); // held direction key wins over motion
+    p.sample(10, 0.f, 0.f, 30.f);
+    CHECK(!p.stick(30.f, x, y)); // no stale mouse direction on key release
+    p.sample(11, -100.f, 0.f, 30.f);
+    CHECK(p.stick(30.f, x, y)); // fresh mouse direction resumes
+    CHECK_EQ(x, 3);
+    CHECK_EQ(y, 128);
+}
+
+int service_test_ready() { return 1; }
+int service_test_page(uint32_t event, uint32_t held, eqs_wheel_page_v2* out) {
+    if (event == EQS_WHEEL_END) return 1;
+    if (!out || out->size < sizeof(*out)) return 0;
+    out->page_index = (held & 8u) ? 1 : 0;
+    out->page_count = 2;
+    return 1;
+}
+void test_service_tables() {
+    const eqs_wheel_owner_v1 owner{sizeof(owner), service_test_ready};
+    const eqs_wheel_service_v1 provider{sizeof(provider), service_test_page};
+    eqs_wheel_page_v2 page{};
+    page.size = sizeof(page);
+    CHECK_EQ(owner.ready(), 1);
+    CHECK_EQ(provider.page(EQS_WHEEL_BEGIN, 16, &page), 1);
+    CHECK_EQ(page.page_index, 0u);
+    CHECK_EQ(provider.page(EQS_WHEEL_UPDATE, 24, &page), 1);
+    CHECK_EQ(page.page_index, 1u);
+    CHECK_EQ(provider.page(EQS_WHEEL_END, 0, nullptr), 1);
+}
+
+void test_eqs_controller_report() {
+    CHECK_EQ(eqs_restore_keyboard_report(0xff, 1, 0, 0), 0xef);
+    CHECK_EQ(eqs_restore_keyboard_report(0xff, 1, 1, 0), 0xeb);
+    CHECK_EQ(eqs_restore_keyboard_report(0xff, 1, 0, 1), 0xe7);
+    CHECK_EQ(eqs_restore_keyboard_report(0xff, 0, 1, 1), 0xff);
+    CHECK_EQ(eqs_restore_keyboard_report(0xe7, 0, 0, 0), 0xe7);
+    CHECK_EQ(eqs_restore_keyboard_report(0xe7, 1, 1, 0), 0xe3);
+    CHECK_EQ(eqs_report_buttons(0x100u, 0xff), 0x100u);
+    CHECK_EQ(eqs_report_buttons(0x100u, 0xef), 0x110u);
+    CHECK_EQ(eqs_report_buttons(0x10u, 0xe7), 0x18u);
+    CHECK_EQ(eqs_report_buttons(0x10u, 0xeb), 0x14u);
+    CHECK_EQ(eqs_report_buttons(0x1cu, 0xff), 0u);
+}
+
+void test_eqs_paused_page_commit() {
+    Fake f;
+    set_up(f, true, true);
+    unsigned begins = 0, ends = 0;
+    bool second = false;
+    gc::shim().game.eqs_page = [&](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
+        if (event == EQS_WHEEL_END) { ++ends; return 1; }
+        if (!out) return 0;
+        if (event == EQS_WHEEL_BEGIN) { ++begins; second = false; }
+        if (event == EQS_WHEEL_UPDATE && (held & 0x08)) second = true;
+        out->page_count = 2;
+        out->page_index = second ? 1 : 0;
+        // Slot 2 has a different weapon than the native page.
+        out->native_ids[2] = 0x11;
+        return 1;
+    };
+    const auto canonical = f.rd<std::int32_t>(f.d.slot_items + 8);
+    CHECK_EQ(canonical, 0x12);
+    hold_until_freeze(f);
+    for (int i = 0; i < 12; ++i) freeze(f, 0x10);
+    CHECK_EQ(begins, 1u);
+    freeze(f, 0x10 | 0x08);
+    freeze(f, 0x10 | 0x2000);
+    for (int i = 0; i < 12; ++i) freeze(f, 0x10);
+    CHECK_EQ(selected(f), 2);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.slot_items + 8), canonical);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.page0_entries + 2*28 + 0x18), canonical);
+    f.texts.clear();
+    gc::shim().selector_draw(kRecord);
+    CHECK(!f.texts.empty() && f.texts.back().text == "L1   PAGE 2 / 2   R1");
+    int label_calls = 0, label_clears = 0;
+    gc::shim().game.eqs_label = [&](int x, int y, unsigned fade, const char* label) {
+        ++label_calls;
+        CHECK_EQ(x, 256);
+        CHECK_EQ(y, 224 + 70 + 27);
+        CHECK_EQ(fade, 8u);
+        CHECK(std::string(label) == "L1   PAGE 2 / 2   R1");
+        return true;
+    };
+    gc::shim().game.eqs_label_clear = [&] { ++label_clears; };
+    f.texts.clear();
+    gc::shim().selector_draw(kRecord);
+    CHECK_EQ(label_calls, 1);
+    CHECK_EQ(label_clears, 0);
+    CHECK(std::none_of(f.texts.begin(), f.texts.end(), [](const Text& t) {
+        return t.text.find("PAGE") != std::string::npos;
+    }));
+    // A refused overlay must still use the native text and clear the previous snapshot.
+    gc::shim().game.eqs_label = [](int, int, unsigned, const char*) { return false; };
+    f.texts.clear();
+    gc::shim().selector_draw(kRecord);
+    CHECK_EQ(label_clears, 1);
+    CHECK(!f.texts.empty() && f.texts.back().text == "L1   PAGE 2 / 2   R1");
+    // Do not retain callbacks capturing this test's stack across subsequent frames.
+    gc::shim().game.eqs_label = {};
+    gc::shim().game.eqs_label_clear = {};
+    for (int i = 0; i < 20 && gc::shim().in_wheel_freeze(); ++i) freeze(f, 0);
+    for (int i = 0; i < 12; ++i) play(f, 0);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), 0x11);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.slot_items + 8), canonical);
+    CHECK_EQ(ends, 1u);
+    gc::shim().game.eqs_page = {};
+}
+
 void test_draw() {
     Fake f;
     set_up(f, true, false);
@@ -1140,6 +1292,28 @@ void test_hold_timing() {
     CHECK_EQ(f.rd<std::int16_t>(f.d.hero + gcw::kHeroTapTimer), 20);
 }
 
+// A completed request can leave state 3 behind after the wheel closes.
+// The diagnostics must not report it again on each idle play tick.
+void test_completed_request_trace_once() {
+    Fake f;
+    f.opener = true;
+    f.rac1_timers = true;
+    set_up(f, true, true);
+    for (int i = 0; i < 30; ++i) play(f, 0);
+    hold_until_freeze(f);
+    CHECK_EQ(f.count_logs("done: the paused open"), 1);
+    for (int i = 0; i < 20 && f.rd<std::int32_t>(f.d.game_mode) == 4; ++i)
+        freeze(f, 0);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    gc_shim_hud_flag_b = 3; // reproduce the lingering terminal state
+    for (int i = 0; i < 120; ++i) play(f, 0);
+    CHECK_EQ(f.count_logs("done: the paused open"), 1);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    gc_shim_hud_flag_b = 0;
+    hold_until_freeze(f);
+    CHECK_EQ(f.count_logs("done: the paused open"), 2);
+}
+
 // The double tap's logs: a swap (from, to, its timers), and a second release that does not swap
 // and why.
 void test_double_tap_logs() {
@@ -1386,12 +1560,17 @@ int main() {
     test_dpad_neighbours();
     test_fades_and_commit();
     test_draw();
+    test_mouse_wheel_pointer();
+    test_service_tables();
+    test_eqs_controller_report();
+    test_eqs_paused_page_commit();
     test_paused_path();
     test_gate_conditions();
     test_relocated_game_mode();
     test_level_callbacks();
     test_taps();
     test_hold_timing();
+    test_completed_request_trace_once();
     test_double_tap_logs();
     test_wheel_picks_then_double_tap();
     test_natural_double_tap();

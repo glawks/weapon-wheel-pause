@@ -26,12 +26,17 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "openrac/games/rac1.hpp"
 #include "openrac/mod.hpp"
 
 #include "gc/rac1_shim.hpp"
 #include "layout.hpp"
+#include "overlay_label.hpp"
+#include "mouse_wheel.hpp"
+
 
 namespace {
 
@@ -40,8 +45,139 @@ namespace gc = gc_weapon_wheel::gc;
 namespace rac1 = openrac::rac1;
 
 openrac::Mod* g_mod = nullptr;
+gcw::OverlayLabel g_label;
+const eqs_wheel_service_v1* eqs_page_service = nullptr;
+bool owner_registered = false;
+int wheel_owner_ready() {
+    return owner_registered && eqs_page_service && eqs_page_service->page ? 1 : 0;
+}
+const eqs_wheel_owner_v1 wheel_owner{sizeof(eqs_wheel_owner_v1), wheel_owner_ready};
+bool g_report_valid = false;
+std::uint8_t g_report_high = 0xff;
 
 gc::Shim& layer() { return gc::shim(); }
+
+struct KeyboardWheelBindings {
+    bool loaded = false;
+    bool capture = true;
+    float dead_zone = 30.f;
+    std::vector<int> quick, previous, next, movement;
+};
+KeyboardWheelBindings g_keyboard;
+bool g_keyboard_freeze = false;
+bool g_mouse_capture_requested = false;
+gcw::MouseWheelPointer g_mouse_pointer;
+
+void append_binds(std::vector<int>& out, std::string_view value) {
+    for (std::size_t i = 0; i < value.size();) {
+        const auto start = value.find_first_not_of(", ", i);
+        if (start == std::string_view::npos) break;
+        const auto end = value.find_first_of(", ", start);
+        const int bind = openrac::bind_from_name(value.substr(start, end == std::string_view::npos ? end : end-start));
+        if (bind != OPENRAC_BIND_NONE) out.push_back(bind);
+        if (end == std::string_view::npos) break;
+        i = end + 1;
+    }
+}
+void refresh_keyboard_bindings() {
+    g_keyboard = {};
+    for (const auto& entry : g_mod->mods()) {
+        if (entry.id != "keyboard-mouse") continue;
+        std::string quick, first, aim, crouch;
+        bool has_quick = false;
+        for (const auto& setting : g_mod->mod_settings(entry.index)) {
+            if (setting.key == "quick_select") { quick = setting.value; has_quick = true; }
+            else if (setting.key == "first_person") first = setting.value;
+            else if (setting.key == "aim") aim = setting.value;
+            else if (setting.key == "crouch") crouch = setting.value;
+            else if (setting.key == "move_forward" || setting.key == "move_back" ||
+                     setting.key == "move_left" || setting.key == "move_right")
+                append_binds(g_keyboard.movement, setting.value);
+            else if (setting.key == "capture_cursor") g_keyboard.capture =
+                setting.value != "false" && setting.value != "0";
+            else if (setting.key == "quick_select_dead_zone") {
+                try {
+                    const float zone = std::stof(setting.value);
+                    if (std::isfinite(zone)) g_keyboard.dead_zone = std::clamp(zone, 5.f, 200.f);
+                } catch (const std::exception&) {}
+            }
+        }
+        if (!has_quick) {
+            g_mod->warn("WWP keyboard: built-in keyboard-mouse bindings unavailable");
+            return;
+        }
+        append_binds(g_keyboard.quick, quick);
+        append_binds(g_keyboard.previous, first);
+        append_binds(g_keyboard.previous, aim);
+        append_binds(g_keyboard.next, crouch);
+        g_keyboard.loaded = true;
+        layer().log_once("eqs keyboard bindings", "WWP keyboard: Quick Select=" + quick +
+                         "; L1=" + first + "/" + aim + "; R1=" + crouch);
+        return;
+    }
+}
+bool bind_held(const openrac::Input& input, const std::vector<int>& binds) {
+    for (int bind : binds)
+        if (input.held(bind) || input.pressed(bind)) return true;
+    return false;
+}
+void restore_keyboard_wheel(std::uint32_t report, std::int32_t size) {
+    const bool frozen = g_mod->loaded_level() >= 0 && layer().in_wheel_freeze();
+    if (!frozen) {
+        g_keyboard_freeze = false;
+        g_mouse_pointer.reset();
+        // On the return to play the built-in keyboard-mouse mod owns capture
+        // again. Do not undo its request from this very same pad poll.
+        if (g_mouse_capture_requested && g_mod->play_status().phase != OPENRAC_PLAY_PLAYING)
+            g_mod->capture_mouse(false);
+        g_mouse_capture_requested = false;
+        return;
+    }
+    if (!g_keyboard_freeze) {
+        refresh_keyboard_bindings();
+        g_mouse_pointer.reset();
+        g_keyboard_freeze = true;
+    }
+    if (!g_keyboard.loaded || !g_mod->has_input()) return;
+    const auto input = g_mod->input();
+    if (!input.focused() || input.overlay() || !bind_held(input, g_keyboard.quick)) {
+        g_mouse_pointer.reset();
+        if (g_mouse_capture_requested) g_mod->capture_mouse(false);
+        g_mouse_capture_requested = false;
+        return;
+    }
+    // The built-in mod releases its cursor in the dialog context. Restore
+    // capture only during our own keyboard-held wheel, respecting its setting.
+    if (g_keyboard.capture) {
+        g_mod->capture_mouse(true);
+        g_mouse_capture_requested = true;
+    }
+    // Direction keys take precedence over a previously accumulated mouse
+    // direction. Leave the mapped keyboard stick alone, and let the next
+    // mouse movement start a fresh direction when the keys are released.
+    const bool keyboard_direction = bind_held(input, g_keyboard.movement);
+    g_mouse_pointer.sample(input.tick(), input.mouse_dx(), input.mouse_dy(),
+                           g_keyboard.dead_zone, keyboard_direction);
+    auto memory = g_mod->memory();
+    const auto before = memory.read<std::uint8_t>(report + 1);
+    const auto after = eqs_restore_keyboard_report(before, true,
+        bind_held(input, g_keyboard.previous), bind_held(input, g_keyboard.next));
+    memory.write<std::uint8_t>(report + 1, after);
+    if (size >= 6) {
+        std::uint8_t x = 0x80, y = 0x80;
+        if (g_mouse_pointer.stick(g_keyboard.dead_zone, x, y)) {
+            memory.write<std::uint8_t>(report + 4, x);
+            memory.write<std::uint8_t>(report + 5, y);
+            layer().log_once("eqs mouse direction", "WWP keyboard: mouse Quick Select direction active");
+        }
+    }
+    // Match the button pressures in OpenRAC's 18-byte report.
+    if (size >= 18) {
+        if (!(after & 0x10u)) memory.write<std::uint8_t>(report + 10, 0xff);
+        if (!(after & 0x04u)) memory.write<std::uint8_t>(report + 14, 0xff);
+        if (!(after & 0x08u)) memory.write<std::uint8_t>(report + 15, 0xff);
+    }
+}
 
 // "Hold before pausing": the HUD-open request's countdown, Going Commando's 4 frames or longer.
 int open_delay_frames(const std::string& choice) {
@@ -157,6 +293,19 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
     if (const auto f = optional_function<float (*)(int)>(mod, n.int_to_float)) g.int_to_float = f;
     if (const auto f = optional_function<int (*)(float)>(mod, n.float_to_int)) g.float_to_int = f;
 
+    // Discover EQS on demand: either mod may be loaded first.
+    g.eqs_page = [](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
+        if (!wheel_owner_ready()) return 0;
+        if (g_report_valid && (event == EQS_WHEEL_BEGIN || event == EQS_WHEEL_UPDATE))
+            held = eqs_report_buttons(held, g_report_high);
+        return eqs_page_service->page(event, held, out);
+    };
+    g.eqs_label = [m, ntsc](int x, int y, unsigned fade, const char* label) {
+        const auto lines = m->memory().read<std::int32_t>(m->relocate(ntsc ? 0x0013E504u : 0x0013E604u));
+        const float sy = (lines == 448 || lines == 512) ? 448.f / lines : 1.f;
+        return g_label.publish(static_cast<float>(x), y * sy, fade, label);
+    };
+    g.eqs_label_clear = [] { g_label.clear(); };
     g.log = [m](const char* what) { m->warn(std::string("Weapon Wheel Pause: ") + what); };
     g.info = [m](const char* what) { m->info(std::string("Weapon Wheel Pause: ") + what); };
 }
@@ -172,6 +321,39 @@ void load(openrac::Mod& mod) {
     g_mod = &mod;
     connect_game(mod, ntsc);
     read_settings(mod);
+    g_label.init(mod);
+    if (mod.has_services()) {
+        owner_registered = mod.provide(WWP_WHEEL_SERVICE, EQS_WHEEL_SERVICE_VERSION, wheel_owner);
+        if (owner_registered) {
+            mod.on_mods_loaded([&mod]() {
+                const auto* service = mod.service<eqs_wheel_service_v1>(EQS_WHEEL_SERVICE, EQS_WHEEL_SERVICE_VERSION);
+                if (service && service->size >= sizeof(eqs_wheel_service_v1) && service->page) {
+                    eqs_page_service = service;
+                    mod.info("Weapon Wheel Pause: EQS wheel-page service connected");
+                }
+            });
+        } else mod.warn("Weapon Wheel Pause: could not register EQS wheel-owner service");
+    }
+    g_report_valid = false;
+    mod.hook<rac1::Pad_ProcessReport>([ntsc](auto original, std::uint32_t pad,
+                                            std::uint32_t report, std::int32_t size) {
+        // The port builds this active-low report after controller and keyboard
+        // remapping, before the game's own reader (or EQS) filters input.
+        if (pad == g_mod->relocate(gcw::disc_for(ntsc).pad)) {
+            g_report_valid = report != 0 && size >= 2;
+            if (g_report_valid) {
+                restore_keyboard_wheel(report, size);
+                g_report_high = g_mod->memory().read<std::uint8_t>(report + 1);
+            }
+        }
+        original(pad, report, size);
+    });
+    mod.on_frame([] {
+        const auto status = g_mod->play_status();
+        if (g_mod->loaded_level() < 0 ||
+            (status.phase != OPENRAC_PLAY_PLAYING && status.phase != OPENRAC_PLAY_MENU))
+            g_label.clear();
+    });
 
     mod.hook<rac1::Level_UpdatePlay>([](auto original) {
         connect();
@@ -212,4 +394,4 @@ void load(openrac::Mod& mod) {
 
 }  // namespace
 
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.0", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.1", load)

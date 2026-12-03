@@ -27,6 +27,10 @@ class ReleasePreflight(unittest.TestCase):
         self.assertIsNotNone(match, "Native mod ID/version must be declared")
         self.assertEqual(match.group(1), self.manifest["id"])
         self.assertEqual(match.group(2), self.manifest["version"])
+        cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        project = re.search(r"project\(weapon_wheel_pause VERSION (\d+\.\d+\.\d+)", cmake)
+        self.assertIsNotNone(project)
+        self.assertEqual(project.group(1), self.manifest["version"].split("-")[0])
 
     def test_all_native_hooks_are_declared_in_manifest(self):
         sdk_ids = dict(re.findall(
