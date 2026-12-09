@@ -20,6 +20,10 @@ Ratchet & Clank:
 decompilation. The original MIT notice of Moritz Wallinger and glawks is kept in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## What's new in 2.0.2
+
+- With EQS 2.0.2 or newer, the page label follows EQS's **Use in-game font for page label** setting, live. Older EQS, or no EQS, keeps the Oxanium label.
+
 ## What's new in 2.0.1
 
 - Optional Expanded Quick Select (EQS 2.0 dev.16 or newer service bridge) on all platforms with OpenRAC API 1.42+. L1/R1 changes pages while the wheel is open, with an Oxanium page label matching EQS. EQS remains responsible for assignments; Weapon Wheel Pause owns its wheel and its label.
@@ -159,7 +163,7 @@ The build generates an Oxanium atlas from checksum-verified Google Fonts source 
 - The original Weapon Wheel Pause, its idea and its earlier versions (1.x): Moritz Wallinger and
   glawks.
 - The Going Commando quick select port (2.0.0): Henning Berge.
-- EQS compatibility, Oxanium overlay and paused keyboard/mouse improvements (2.0.1): glawks.
+- EQS compatibility, Oxanium overlay and paused keyboard/mouse improvements (2.0.1), in-game font page label (2.0.2): glawks.
 - Oxanium: the Oxanium Project Authors, SIL Open Font License 1.1 (included with the package).
 
 - Going Commando's code: [rac2-decomp](https://github.com/OpenRAC/rac2-decomp) (Kryštof "Lynder063"
