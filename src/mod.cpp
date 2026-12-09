@@ -22,11 +22,13 @@
 //   rac1.hud.quick_select.update    update and draw, paused or not ("Pause while open" off: Ratchet &
 //   rac1.hud.quick_select.draw      Clank's own Triangle opens it, Going Commando's code runs it)
 // The first three need OpenRAC with mod interface 1.39 and those hook points (sdk.lock's commit).
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "openrac/games/rac1.hpp"
@@ -47,6 +49,18 @@ namespace rac1 = openrac::rac1;
 openrac::Mod* g_mod = nullptr;
 gcw::OverlayLabel g_label;
 const eqs_wheel_service_v1* eqs_page_service = nullptr;
+// EQS 2.0.2+: the player's "Use in-game font for page label" choice. Absent: keep Oxanium.
+const eqs_label_style_v1* eqs_label_style = nullptr;
+// The label-style ABI must match EQS's copy: a 32-bit size, then the function pointer.
+static_assert(std::is_standard_layout<eqs_label_style_v1>::value, "eqs_label_style_v1 layout");
+static_assert(offsetof(eqs_label_style_v1, size) == 0, "eqs_label_style_v1 size offset");
+static_assert(offsetof(eqs_label_style_v1, native_font) ==
+                  (sizeof(std::uint32_t) + alignof(int (*)(void)) - 1) / alignof(int (*)(void)) *
+                      alignof(int (*)(void)),
+              "eqs_label_style_v1 native_font offset");
+static_assert(sizeof(eqs_label_style_v1) ==
+                  offsetof(eqs_label_style_v1, native_font) + sizeof(int (*)(void)),
+              "eqs_label_style_v1 size");
 bool owner_registered = false;
 int wheel_owner_ready() {
     return owner_registered && eqs_page_service && eqs_page_service->page ? 1 : 0;
@@ -303,6 +317,11 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
     g.eqs_label = [m, ntsc](int x, int y, unsigned fade, const char* label) {
         const auto lines = m->memory().read<std::int32_t>(m->relocate(ntsc ? 0x0013E504u : 0x0013E604u));
         const float sy = (lines == 448 || lines == 512) ? 448.f / lines : 1.f;
+        // Asked on every draw, so a change in the launcher applies while the game runs.
+        if (eqs_label_style && eqs_label_style->native_font() == 1) {
+            g_label.clear();
+            return false;  // the shim prints the label in the game's own font
+        }
         return g_label.publish(static_cast<float>(x), y * sy, fade, label);
     };
     g.eqs_label_clear = [] { g_label.clear(); };
@@ -330,6 +349,11 @@ void load(openrac::Mod& mod) {
                 if (service && service->size >= sizeof(eqs_wheel_service_v1) && service->page) {
                     eqs_page_service = service;
                     mod.info("Weapon Wheel Pause: EQS wheel-page service connected");
+                }
+                const auto* style = mod.service<eqs_label_style_v1>(EQS_LABEL_SERVICE, EQS_LABEL_SERVICE_VERSION);
+                if (style && style->size >= sizeof(eqs_label_style_v1) && style->native_font) {
+                    eqs_label_style = style;
+                    mod.info("Weapon Wheel Pause: EQS label-style service connected");
                 }
             });
         } else mod.warn("Weapon Wheel Pause: could not register EQS wheel-owner service");

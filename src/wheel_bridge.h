@@ -33,6 +33,16 @@ typedef struct eqs_wheel_service_v1 {
     uint32_t size;
     eqs_wheel_page_fn page;
 } eqs_wheel_service_v1;
+/* Optional, provided by EQS 2.0.2+: how the owner should draw the page label.
+   native_font() returns 1 while the player has chosen the game's own font
+   (EQS setting "native_font"), else 0. It can change while the game runs, so
+   ask each time a label is drawn. Absent service: keep the Oxanium label. */
+#define EQS_LABEL_SERVICE "expanded-quick-select/label-style"
+#define EQS_LABEL_SERVICE_VERSION 1u
+typedef struct eqs_label_style_v1 {
+    uint32_t size;
+    int (*native_font)(void);
+} eqs_label_style_v1;
 typedef struct eqs_wheel_owner_v1 {
     uint32_t size;
     int (*ready)(void);

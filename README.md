@@ -22,7 +22,7 @@ decompilation. The original MIT notice of Moritz Wallinger and glawks is kept in
 
 ## What's new in 2.0.1
 
-- Optional Expanded Quick Select (EQS 2.0 dev.16 or newer service bridge) on all platforms with OpenRAC API 1.42+. L1/R1 changes pages while the wheel is open, with an Oxanium page label matching EQS. EQS remains responsible for assignments; Weapon Wheel Pause owns its wheel and its label.
+- Optional Expanded Quick Select (EQS 2.0 dev.16 or newer service bridge) on all platforms with OpenRAC API 1.42+. L1/R1 changes pages while the wheel is open, with an Oxanium page label matching EQS. EQS remains responsible for assignments; Weapon Wheel Pause owns its wheel and its label. With EQS 2.0.2 or newer, the label follows EQS's **Use in-game font for page label** setting, live; older EQS keeps Oxanium.
 - Native keyboard-and-mouse Quick Select controls now work during the custom pause. The configured mouse/keyboard Quick Select binding holds the wheel; move the mouse or use the configured movement keys to select a weapon. Movement keys override the previous mouse direction until released, without reopening the wheel.
 - The configured first-person/aim and crouch bindings act as L1/R1 when EQS is active. The mouse dead zone and capture setting are respected.
 - No EQS dependency for standalone use. The SDK service API discovers both mods after loading without OS-specific library discovery. Both mods need the new service build for integration.
