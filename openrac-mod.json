@@ -2,7 +2,7 @@
   "format": 2,
   "id": "weapon-wheel-pause",
   "name": "Weapon Wheel Pause",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "author": "Moritz Wallinger, glawks and Henning Berge",
   "description": "Pause Ratchet & Clank while choosing a weapon with Going Commando's quick select code. Hold Triangle (or the configured keyboard/mouse Quick Select binding), choose with the stick, d-pad, movement keys or mouse, and release to equip. Double tap Triangle for quick swap. Optional cross-platform Expanded Quick Select integration using OpenRAC API 1.42 services, with a matching Oxanium page indicator. Standalone play requires API 1.39.",
   "license": "GPL-3.0-only",
