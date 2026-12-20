@@ -2,7 +2,7 @@
   "format": 2,
   "id": "weapon-wheel-pause",
   "name": "Weapon Wheel Pause",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "author": "Moritz Wallinger, glawks and Henning Berge",
   "description": "Pause Ratchet & Clank while choosing a weapon with Going Commando's quick select code. Hold Triangle (or the configured keyboard/mouse Quick Select binding), choose with the stick, d-pad, movement keys or mouse, and release to equip. Double tap Triangle for quick swap. Optional cross-platform Expanded Quick Select integration using OpenRAC API 1.42 services, with a matching Oxanium page indicator. Standalone play requires API 1.39.",
   "license": "GPL-3.0-only",
@@ -36,6 +36,13 @@
       "type": "bool",
       "default": true,
       "description": "Going Commando's option: the world holds while the quick select is open (its game mode 4). Off: it opens over the running game, from Ratchet & Clank's own Triangle."
+    },
+    {
+      "key": "clank_pause",
+      "name": "Pause Clank's Gadgebot wheel",
+      "type": "bool",
+      "default": true,
+      "description": "As Clank, a held Triangle also pauses the game while the Gadgebot command wheel is open (with \"Pause while open\" on). Off: Clank's wheel opens over the running game, as in Ratchet & Clank."
     },
     {
       "key": "open_delay",

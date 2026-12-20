@@ -13,12 +13,19 @@ Ratchet & Clank:
   Triangle and the weapon is equipped.
 - **Double tap Triangle**: the quick swap to your previous weapon, as in Going Commando, without
   opening the quick select.
+- **As Clank, hold Triangle**: the world holds while Clank's Gadgebot command wheel is open, as
+  Going Commando pauses its own four-slot radial. Pick a command with the stick or the d-pad and let
+  go of Triangle to give it. The wheel and the commands are Ratchet & Clank's own.
 - The ring, its icons, the slots and their neighbours, the names and the ammo format are Ratchet &
   Clank's own, read from your game.
 
 **License**: 2.0.0 is GPL-3.0-only, because it includes code copied from the GPL-3.0-only
 decompilation. The original MIT notice of Moritz Wallinger and glawks is kept in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## What's new in 2.0.3
+
+- As Clank, holding Triangle pauses the game while the Gadgebot command wheel is open (new setting **Pause Clank's Gadgebot wheel**, on by default); letting go gives the command and the game goes on.
 
 ## What's new in 2.0.2
 
@@ -40,9 +47,12 @@ Android ARM64.
 
 ## Settings
 
-- **Pause while open** (on): Going Commando's option. On, the world holds while the quick select is
-  open. Off, it opens over the running game, from Ratchet & Clank's own Triangle, as Going Commando
+- **Pause while open** (on): Going Commando's option. On, the world holds while the quick select (or
+  Clank's Gadgebot command wheel) is open. Off, it opens over the running game, from Ratchet & Clank's own Triangle, as Going Commando
   does with the option off.
+- **Pause Clank's Gadgebot wheel** (on): as Clank, a held Triangle also pauses the game while the
+  Gadgebot command wheel is open (with Pause while open on). Off, Clank's wheel opens over the running
+  game, as in Ratchet & Clank.
 - **Hold before pausing** (A little longer): how long Triangle is held before the pause.
   - *Going Commando*: its own 4 frames (a 15th of a second).
   - *A little longer*, **the default, longer than Going Commando's**: 8 frames. A natural tap is
@@ -163,7 +173,7 @@ The build generates an Oxanium atlas from checksum-verified Google Fonts source 
 - The original Weapon Wheel Pause, its idea and its earlier versions (1.x): Moritz Wallinger and
   glawks.
 - The Going Commando quick select port (2.0.0): Henning Berge.
-- EQS compatibility, Oxanium overlay and paused keyboard/mouse improvements (2.0.1), in-game font page label (2.0.2): glawks.
+- EQS compatibility, Oxanium overlay and paused keyboard/mouse improvements (2.0.1), in-game font page label (2.0.2), paused Gadgebot command wheel (2.0.3): glawks.
 - Oxanium: the Oxanium Project Authors, SIL Open Font License 1.1 (included with the package).
 
 - Going Commando's code: [rac2-decomp](https://github.com/OpenRAC/rac2-decomp) (Kryštof "Lynder063"
