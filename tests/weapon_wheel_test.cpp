@@ -257,6 +257,10 @@ struct Fake {
     // handle_pause_input: Ratchet & Clank's own Triangle opener (when asked), then the HUD's update.
     void play_original() {
         ++play_ticks;
+        // The hero's update: Clank's antenna glow set at the antenna's tip.
+        if (rd<std::uint8_t>(d.hero + gcw::kHeroVehicleMode) == 1) {
+            wr<float>(d.hero + gcw::kHeroGlowPosition + 8, 5.0f);
+        }
         if (rac1_timers) {
             hero_timers();
         }
@@ -1660,7 +1664,8 @@ void test_clank_radial_paused(bool ntsc) {
     CHECK(f.logged("Clank's radial callbacks found"));
     const int ticks = f.play_ticks;
     const std::uint32_t glow_z = f.d.hero + gcw::kHeroGlowPosition + 8;
-    const float glow = f.rd<float>(glow_z);
+    // Pictures since the last tick had already lowered it when the pause began.
+    f.wr<float>(glow_z, 4.5f);
     // Held, with the stick up and then right: the world holds, the radial stays and follows it.
     for (int i = 0; i < 60; ++i) {
         freeze(f, 0x10, 0.0f, -1.0f);
@@ -1669,7 +1674,7 @@ void test_clank_radial_paused(bool ntsc) {
     CHECK_EQ(f.play_ticks, ticks);
     CHECK(f.radial());
     // Clank's antenna glow stays where it was through the pause's pictures.
-    CHECK(f.rd<float>(glow_z) == glow);
+    CHECK(f.rd<float>(glow_z) == 5.0f - 0.02f);
     CHECK(f.logged("Clank's radial is open in the pause"));
     const std::int32_t up = selected(f);
     CHECK(up >= 0 && up < 4);

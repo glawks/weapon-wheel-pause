@@ -807,6 +807,11 @@ void Shim::update_play(const std::function<void()>& original) {
     before.last_weapon = m.read<std::int32_t>(a.last_weapon);
     original();
     explain_double_tap(before);
+    // Clank's antenna glow where this tick's hero update set it (Shim::freeze_draw).
+    m_glow_valid = hero_is_clank();
+    if (m_glow_valid) {
+        std::memcpy(m_glow_tick, m.at(a.hero + kHeroGlowPosition), sizeof m_glow_tick);
+    }
 }
 
 // The HUD-open request in the log, one line a request: the tick it was asked at, then each tick's
@@ -971,18 +976,13 @@ void Shim::freeze_draw(const std::function<void()>& original) {
     }
     // Clank's antenna glow: draw_hero_glow_quads lowers single_point_glow_position in Clank's mode
     // with every picture and leaves it there, counting on the hero's update to set it again the
-    // next tick. The pause draws with no tick between, so the glow would sink down the screen:
-    // its place is kept across the picture, as a tick would set it.
-    const std::uint32_t glow = m_level.at.hero + kHeroGlowPosition;
-    const bool clank = hero_is_clank();
-    std::uint8_t saved[16];
-    if (clank) {
-        std::memcpy(saved, m.at(glow), sizeof saved);
+    // next tick. The pause draws with no tick between, so the glow would sink down the screen.
+    // Each of its pictures starts from the place the last play tick set (Shim::update_play), as a
+    // picture after a tick does, however many pictures were drawn since that tick.
+    if (m_glow_valid && hero_is_clank()) {
+        std::memcpy(m.at(m_level.at.hero + kHeroGlowPosition), m_glow_tick, sizeof m_glow_tick);
     }
     gfx_render_frame_extra_layers();
-    if (clank) {
-        std::memcpy(m.at(glow), saved, sizeof saved);
-    }
 }
 
 // The provider returns native item IDs only. Use host-side copies of the eight

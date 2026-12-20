@@ -308,6 +308,9 @@ private:
     // selection before this tick's update (the click).
     bool m_radial = false;
     bool m_clank_pause = true;
+    // Clank's antenna glow position as the last play tick left it (before any picture).
+    std::uint8_t m_glow_tick[16] = {};
+    bool m_glow_valid = false;
     std::int32_t m_radial_selected = -2;
     bool m_paused_disabled = false;
     std::vector<std::string> m_logged;
