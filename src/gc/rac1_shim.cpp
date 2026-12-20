@@ -145,6 +145,8 @@ void Shim::reset() {
     m_freeze_ticks = 0;
     m_draws_since_update = 0;
     m_record_opened = false;
+    m_radial = false;
+    m_radial_selected = -2;
     std::memset(gc_shim_modal_state, 0, sizeof gc_shim_modal_state);
     std::memset(gc_shim_hero, 0, sizeof gc_shim_hero);
     std::memset(gc_shim_stats, 0, sizeof gc_shim_stats);
@@ -195,7 +197,7 @@ void Shim::connect(int level) {
          {&Disc::hero, &Disc::pad, &Disc::slot_items, &Disc::ammo, &Disc::gold, &Disc::usage_stats,
           &Disc::mode_freeze_info, &Disc::bolts,
           &Disc::quick_swap_item, &Disc::last_weapon, &Disc::level_index, &Disc::event_frames, &Disc::game_mode,
-          &Disc::frame_scale}) {
+          &Disc::frame_scale, &Disc::hud_chan_slots}) {
         l.at.*f = exe(d.*f);
     }
     if (level >= 0) {
@@ -239,6 +241,32 @@ void Shim::connect(int level) {
         std::snprintf(head, sizeof head, "level %d: the HUD callbacks %s: ", level,
                       all ? "found" : "NOT all found (the paused open needs the quick select's three)");
         log_once("callbacks " + std::to_string(level), head + report, !all);
+        // Clank's radial (the Gadgebot commands), in the levels that have it: taken only when the
+        // disc's function table has all three there.
+        const RadialCallbacks radial = radial_callbacks(d.ntsc, level);
+        if (radial.update != 0) {
+            const char* const* rnames = d.ntsc ? kRadialNamesNtsc : kRadialNamesPal;
+            const std::uint32_t rfound[3] = {radial.init, radial.update, radial.draw};
+            bool rok = true;
+            std::string rreport;
+            for (int i = 0; i < 3; ++i) {
+                const bool good = !game.code_matches || game.code_matches(rfound[i], rnames[i]);
+                rok = rok && good;
+                char part[64];
+                std::snprintf(part, sizeof part, "%s%s at 0x%08X %s", i ? ", " : "", rnames[i], rfound[i],
+                              good ? "ok" : "NOT that function");
+                rreport += part;
+            }
+            if (rok) {
+                l.radial_init = radial.init;
+                l.radial_update = radial.update;
+                l.radial_draw = radial.draw;
+            }
+            char rhead[96];
+            std::snprintf(rhead, sizeof rhead, "level %d: Clank's radial callbacks %s: ", level,
+                          rok ? "found" : "NOT all found (Clank's radial stays unpaused)");
+            log_once("radial " + std::to_string(level), rhead + rreport, !rok);
+        }
         // The game mode as mode_freeze_init writes it and as the level's main loop reads it: one word.
         const std::uint32_t loop = rel(d.cinematic_mode);
         char modes[160];
@@ -433,6 +461,8 @@ void Shim::begin_paused(int arg) {
     m_freeze_ticks = 0;
     m_draws_since_update = 0;
     m_record_opened = false;
+    m_radial = hero_is_clank();
+    m_radial_selected = -2;
 }
 
 // request_end_slot(0, 0): back to the mode the freeze was entered from (as update_mode_freeze's
@@ -449,6 +479,7 @@ void Shim::end_paused(const char* reason) {
     menu_end();
     std::memset(gc_shim_modal_state + kModalPhase, 0, sizeof(std::int32_t));
     m_entered = false;
+    m_radial = false;
     if (reason != nullptr && game.log) {
         char line[200];
         std::snprintf(line, sizeof line, "the paused quick select ended by its watchdog: %s", reason);
@@ -461,8 +492,9 @@ const char* Shim::paused_open_refusal() const {
     if (m_paused_disabled) {
         return "the paused open is off: the freeze's tick hook did not run";
     }
-    if (!paused_path_available()) {
-        return "the quick select's callbacks were not found in this level";
+    if (hero_is_clank() ? !radial_path_available() : !paused_path_available()) {
+        return hero_is_clank() ? "Clank's radial callbacks were not found in this level"
+                               : "the quick select's callbacks were not found in this level";
     }
     if (m.read<std::int32_t>(m_level.at.game_mode) != kModePlay) {
         return "the game mode is not play";
@@ -486,13 +518,19 @@ bool Shim::selector_open_allowed() const {
     const std::uint32_t h = a.hero;
     const std::uint8_t vehicle = m.read<std::uint8_t>(h + kHeroVehicleMode);
     const bool override_locks = vehicle == 1 || m.read<std::int16_t>(h + kHeroSelectOverride) != 0;
-    // hero_update_transitions (hero_item_input_and_hud.c:110-116): Triangle opens the eight-slot
+    // hero_update_transitions (hero_item_input_and_hud.c:110-139): Triangle opens the eight-slot
     // quick select when the item slot is not locked, no timed HUD shows, the item locks allow it,
-    // and he is on foot or in mode 3 (mode 1, Clank, opens Ratchet & Clank's four-slot radial,
-    // which stays the game's).
+    // and he is on foot or in mode 3; in mode 1 (Clank) it opens the four-slot radial, the
+    // Gadgebot commands, which Going Commando's gate pauses the same way (its mode 1:
+    // weapon_wheel_init, UpdateRadialMenuSelection, DrawRadialSelectorPanel).
     return m.read<std::uint8_t>(h + kHeroSwitchLock) != 2 && m.read<std::int32_t>(a.timed_hud_visible) == 0 &&
            (m.read<std::uint8_t>(h + kHeroUseLocked) == 0 || override_locks) &&
-           (m.read<std::uint8_t>(h + kHeroSelectBlocked) == 0 || override_locks) && (vehicle == 0 || vehicle == 3);
+           (m.read<std::uint8_t>(h + kHeroSelectBlocked) == 0 || override_locks) &&
+           (vehicle == 0 || vehicle == 1 || vehicle == 3);
+}
+
+bool Shim::hero_is_clank() const {
+    return game.memory.base != nullptr && game.memory.read<std::uint8_t>(m_level.at.hero + kHeroVehicleMode) == 1;
 }
 
 std::string Shim::describe_gate() const {
@@ -519,7 +557,7 @@ std::string Shim::describe_gate() const {
     first(m.read<std::int32_t>(a.timed_hud_visible) != 0, "a timed HUD shows");
     first(m.read<std::uint8_t>(h + kHeroUseLocked) != 0 && !override_locks, "the item use is locked");
     first(m.read<std::uint8_t>(h + kHeroSelectBlocked) != 0 && !override_locks, "the item select is blocked");
-    first(vehicle != 0 && vehicle != 3, "not on foot (vehicle mode)");
+    first(vehicle != 0 && vehicle != 1 && vehicle != 3, "not on foot or Clank (vehicle mode)");
     first(loop_mode != 0, "the level's game mode is not 0");
     first(gc_shim_input_block != 0, "input blocked");
     first(gc_shim_options[3] == 0, "\"Pause while open\" is off");
@@ -577,6 +615,61 @@ void Shim::queue_selector() {
     }
     game.queue_animation_update(kSelectorKey, 0, m_level.selector_init, m_level.selector_update,
                                 m_level.selector_draw, 0, 0);
+}
+
+// hud_set_slot_contents(0x23, 0, weapon_wheel_init, UpdateRadialMenuSelection,
+// DrawRadialSelectorPanel, 0, 0), Going Commando's mode 1: Ratchet & Clank's Clank radial,
+// queue_animation_update(3, 0, initialize_four_slot_hud_selector,
+// update_hud_radial_selector_selection_and_visibility, draw_hud_radial_selector_panel, 0, 0), as
+// hero_update_transitions queues it in mode 1. Its own code runs it (no hook point): the layer adds
+// Going Commando's part around it (Shim::radial_before, Shim::radial_after).
+void Shim::queue_radial() {
+    if (!radial_path_available()) {
+        return;
+    }
+    game.queue_animation_update(kSelectorKey, 0, m_level.radial_init, m_level.radial_update, m_level.radial_draw, 0,
+                                0);
+}
+
+bool Shim::radial_open() const {
+    if (!radial_path_available()) {
+        return false;
+    }
+    const std::uint32_t record = m_level.at.hud_chan_slots + static_cast<std::uint32_t>(kSelectorKey) * kRecordBytes;
+    return game.memory.read<std::uint32_t>(record + kRecordQueuedUpdate) == m_level.radial_update;
+}
+
+// Going Commando's UpdateRadialMenuSelection (rac2-decomp src/game/0028BDB0-radial-g8.c) is Ratchet &
+// Clank's radial update with the pause's lines added: each tick it runs, menu_set_state_word_three
+// (the modal phase 1 lasts while the radial does); Triangle let go, menu_advance_state_in_mode_seven
+// (the pause ends, the radial fades out in play); a change of the selection, the click. Ratchet &
+// Clank's own update does the rest (the stick's four sectors, the d-pad, radial_select_choice on the
+// release, the fades). Before the HUD's update: the first two, for the record open; after it: the
+// click, when "Click sound" is on.
+void Shim::radial_before() {
+    const std::uint32_t record = m_level.at.hud_chan_slots + static_cast<std::uint32_t>(kSelectorKey) * kRecordBytes;
+    if (!radial_open()) {
+        m_radial_selected = -2;
+        return;
+    }
+    m_record_opened = true;
+    log_once("radial in freeze", "Clank's radial is open in the pause");
+    m_radial_selected = game.memory.read<std::int32_t>(record + kRecordSelected);
+    menu_set_state_word_three();
+    if (!(game.memory.read<std::uint32_t>(m_level.at.pad + kPadHeldUnmasked) & kTriangle) && pause()) {
+        menu_advance_state_in_mode_seven();
+    }
+}
+
+void Shim::radial_after() {
+    const std::uint32_t record = m_level.at.hud_chan_slots + static_cast<std::uint32_t>(kSelectorKey) * kRecordBytes;
+    if (m_radial_selected == -2) {
+        return;
+    }
+    const std::int32_t now = game.memory.read<std::int32_t>(record + kRecordSelected);
+    if (now != m_radial_selected && m_click && game.play_click) {
+        game.play_click();
+    }
 }
 
 // level_forward_value_b(360): the health meter shown; level_forward_value(180): the bolt counter.
@@ -828,15 +921,21 @@ void Shim::freeze_update(const std::function<void()>& original) {
         original();
         return;
     }
-    if (!paused_path_available()) {
-        end_paused("the quick select's callbacks are missing");
+    if (m_radial ? !radial_path_available() : !paused_path_available()) {
+        end_paused(m_radial ? "Clank's radial callbacks are missing" : "the quick select's callbacks are missing");
         original();
         return;
     }
     ++m_freeze_ticks;
+    if (m_radial) {
+        radial_before();
+    }
     {
         CopyScope scope(*this);
         UpdateModalState();
+    }
+    if (m_radial) {
+        radial_after();
     }
     if (m_entered && in_wheel_freeze() && !m_record_opened && m_freeze_ticks > frames(30)) {
         end_paused("the wheel's HUD record never opened");
@@ -1278,12 +1377,17 @@ void gc_shim_level_set_flag_d_true(void) {
 // level_get_flag_d: that flag.
 int gc_shim_level_get_flag_d(void) { return gc_shim_hud_flag_a; }
 
-// hud_set_slot_contents(0x23, ...): the quick select queued (Shim::queue_selector). The radial
-// (hero mode 1: weapon_wheel_init, UpdateRadialMenuSelection, DrawRadialSelectorPanel) never
-// comes here: the gate opens only on foot or in mode 3.
+// hud_set_slot_contents(0x23, ...): the quick select queued (Shim::queue_selector), or in hero mode 1
+// (Clank) the radial (weapon_wheel_init, UpdateRadialMenuSelection, DrawRadialSelectorPanel):
+// Ratchet & Clank's four-slot radial queued (Shim::queue_radial). The three radial names are only
+// these function pointers here: Ratchet & Clank's own radial runs, the layer adds Going Commando's
+// part (Shim::radial_before, Shim::radial_after).
+void gc_shim_weapon_wheel_init(unsigned char*);
 int gc_shim_hud_set_slot_contents(int key, int, void* init, void*, void*, int, int) {
     if (key == gcw::gc::kGcSelectorKey && init == reinterpret_cast<void*>(&menu_init_panel_layout)) {
         shim().queue_selector();
+    } else if (key == gcw::gc::kGcSelectorKey && init == reinterpret_cast<void*>(&gc_shim_weapon_wheel_init)) {
+        shim().queue_radial();
     }
     return 0;
 }

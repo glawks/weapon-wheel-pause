@@ -7,6 +7,7 @@
 // labels): every level has its own copy, which Mod::relocate_level(0, ...) finds.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace gc_weapon_wheel {
@@ -74,6 +75,9 @@ constexpr std::uint32_t kFreezeSavedMode = 0x14u;
 // The HUD records (hud_chan_slots, 0x90 bytes each): +0x48 and +0x4A (cleared at init), +0x50 and
 // +0x54 the position, +0x58 and +0x5C the size, +0x60 the anchor flags, +0x64 the handle, +0x6C the
 // slide, +0x70 the fades, +0x74 the selection, +0x78 the state, +0x7C the timeout.
+// +0x34 is the update callback queue_animation_update was last given (remove_hud_item clears it).
+constexpr std::uint32_t kRecordBytes = 0x90u;
+constexpr std::uint32_t kRecordQueuedUpdate = 0x34u;
 constexpr std::uint32_t kRecordWidth = 0x58u;
 constexpr std::uint32_t kRecordHeight = 0x5Cu;
 constexpr std::uint32_t kRecordHandle = 0x64u;
@@ -102,6 +106,7 @@ struct Disc {
     std::uint32_t event_frames;       // gameplay_event_frame_count
     std::uint32_t game_mode;          // g_game_mode (mode_freeze_init's and update_mode_freeze's)
     std::uint32_t frame_scale;        // frame_scale, scale_ticks' factor (float)
+    std::uint32_t hud_chan_slots;     // hud_chan_slots: the HUD's 13 0x90-byte records
     // --- Level 0's data ---
     std::uint32_t item_defs;
     std::uint32_t item_price;
@@ -150,6 +155,7 @@ inline Disc disc_for(bool ntsc) {
         d.event_frames = 0x0015EEA4u;
         d.game_mode = 0x0015F604u;
         d.frame_scale = 0x0015ED60u;
+        d.hud_chan_slots = 0x00199B60u;
         d.item_defs = 0x00179AC0u;
         d.item_price = 0x001C40B0u;
         d.slot_tables = 0x0015FAC0u;
@@ -192,6 +198,7 @@ inline Disc disc_for(bool ntsc) {
         d.event_frames = 0x0015EFA4u;
         d.game_mode = 0x0015F6E8u;
         d.frame_scale = 0x0015EE60u;
+        d.hud_chan_slots = 0x00199C60u;
         d.item_defs = 0x00179BC0u;
         d.item_price = 0x001C43B0u;
         d.slot_tables = 0x0015FB78u;
@@ -288,6 +295,42 @@ inline LevelCallbacks level_callbacks(bool ntsc, int level) {
     return ntsc ? kCallbacksNtsc[level] : kCallbacksPal[level];
 }
 
+// --- Clank's four-slot radial, the Gadgebot commands (initialize_four_slot_hud_selector,
+// update_hud_radial_selector_selection_and_visibility, draw_hud_radial_selector_panel): only the
+// level programs that have Clank's sections carry it (the decomps' catalogues, as above: PAL
+// func_L00_002394A8, func_L00_00239510, func_L00_00239918; NTSC FUN_L00_00238b18,
+// FUN_L00_00238b80, FUN_L00_00238f88). ---
+struct RadialCallbacks {
+    std::uint32_t init, update, draw;
+};
+inline constexpr const char* kRadialNamesPal[3] = {"func_L00_002394A8", "func_L00_00239510", "func_L00_00239918"};
+inline constexpr const char* kRadialNamesNtsc[3] = {"FUN_L00_00238b18", "FUN_L00_00238b80", "FUN_L00_00238f88"};
+struct RadialPlace {
+    int level;
+    RadialCallbacks at;
+};
+inline constexpr RadialPlace kRadialPal[] = {
+    {0, {0x002394A8u, 0x00239510u, 0x00239918u}},  {4, {0x0022CA08u, 0x0022CA70u, 0x0022CE78u}},
+    {6, {0x002489A0u, 0x00248A08u, 0x00248E10u}},  {7, {0x00261290u, 0x002612F8u, 0x00261700u}},
+    {9, {0x00259088u, 0x002590F0u, 0x002594F8u}},  {10, {0x0022CA90u, 0x0022CAF8u, 0x0022CF00u}},
+    {13, {0x00244F10u, 0x00244F78u, 0x00245380u}}, {17, {0x00234808u, 0x00234870u, 0x00234C78u}},
+};
+inline constexpr RadialPlace kRadialNtsc[sizeof kRadialPal / sizeof kRadialPal[0]] = {
+    {0, {0x00238B18u, 0x00238B80u, 0x00238F88u}},  {4, {0x0022C0F8u, 0x0022C160u, 0x0022C568u}},
+    {6, {0x00248040u, 0x002480A8u, 0x002484B0u}},  {7, {0x00260980u, 0x002609E8u, 0x00260DF0u}},
+    {9, {0x002587F8u, 0x00258860u, 0x00258C68u}},  {10, {0x0022C180u, 0x0022C1E8u, 0x0022C5F0u}},
+    {13, {0x00244600u, 0x00244668u, 0x00244A70u}}, {17, {0x00233E00u, 0x00233E68u, 0x00234270u}},
+};
+// Level `level`'s radial callbacks; all 0 for a level without them.
+inline RadialCallbacks radial_callbacks(bool ntsc, int level) {
+    const RadialPlace* places = ntsc ? kRadialNtsc : kRadialPal;
+    for (std::size_t i = 0; i < sizeof kRadialPal / sizeof kRadialPal[0]; ++i) {
+        if (places[i].level == level) {
+            return places[i].at;
+        }
+    }
+    return {};
+}
 // Ratchet & Clank's functions by their names in each disc's build: PAL's "func_<address>"
 // (games/rac1/decomp's names.h), NTSC's as the port's function table has them.
 struct FunctionNames {

@@ -171,6 +171,8 @@ struct LevelAddresses {
     Disc at{};
     std::uint32_t selector_init = 0, selector_update = 0, selector_draw = 0;
     std::uint32_t bolt_init = 0, bolt_update = 0, bolt_draw = 0;
+    // Clank's four-slot radial (the Gadgebot commands): 0 in a level without it.
+    std::uint32_t radial_init = 0, radial_update = 0, radial_draw = 0;
 };
 
 // Ratchet & Clank's double tap as the hero's update found it (Shim::explain_double_tap).
@@ -207,6 +209,12 @@ public:
     bool paused_disabled() const { return m_paused_disabled; }
     // Whether the paused quick select can open in this level (its callbacks' addresses known).
     bool paused_path_available() const { return m_level.selector_update != 0; }
+    // Whether Clank's radial can open paused in this level (its callbacks' addresses known).
+    bool radial_path_available() const { return m_level.radial_update != 0; }
+    // Whether the hero is Clank (vehicle mode 1: Triangle opens the four-slot radial).
+    bool hero_is_clank() const;
+    // Whether the freeze the gate entered is Clank's radial.
+    bool radial_freeze() const { return m_radial; }
     const LevelAddresses& level() const { return m_level; }
     bool pause() const;
     bool click() const { return m_click; }
@@ -231,6 +239,7 @@ public:
     void trace_request(int before, bool held, bool swap_flag);
     void explain_double_tap(const TapSnapshot& before);
     void queue_selector();
+    void queue_radial();
     void show_counters_health(int frames);
     void show_counters_bolts(int frames);
     void draw_ring(std::uint8_t* menu, int x, int y, int alpha);
@@ -259,6 +268,12 @@ private:
         std::uint16_t count = 0;
         std::uint32_t best = 0, levels = 0;
     };
+    // Going Commando's UpdateRadialMenuSelection's part in the pause, around Ratchet & Clank's own
+    // radial update (which the HUD's update runs): before it and after it.
+    void radial_before();
+    void radial_after();
+    // Whether slot 3's record is Clank's radial, open.
+    bool radial_open() const;
     void eqs_begin(std::uint32_t record);
     void eqs_end();
     bool eqs_snapshot(uint32_t event, std::uint32_t record, eqs_wheel_page_v2& page);
@@ -286,6 +301,10 @@ private:
     int m_freeze_ticks = 0;
     int m_draws_since_update = 0;
     bool m_record_opened = false;
+    // The freeze is Clank's radial (the hero in vehicle mode 1 when the gate opened it), and its
+    // selection before this tick's update (the click).
+    bool m_radial = false;
+    std::int32_t m_radial_selected = -2;
     bool m_paused_disabled = false;
     std::vector<std::string> m_logged;
 
@@ -327,6 +346,7 @@ void menu_set_mode(std::int32_t mode, std::int32_t arg);
 void menu_end(void);
 int menu_is_state_seven(void);
 void menu_advance_state_in_mode_seven(void);
+void menu_set_state_word_three(void);
 void hud_request_letterbox_bars(void);
 int level_update_game_frame_input(void);
 void hero_update_button_hold_timers(void);

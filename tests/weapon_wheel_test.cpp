@@ -82,6 +82,8 @@ struct Fake {
     bool rac1_switch = false;  // Ratchet & Clank's hero_switch_item after them, the same tick
     bool match_code = true;    // whether the function table has the callbacks at their places
     bool block_selector = false;  // queue_animation_update refuses the quick select's record
+    bool match_radial = true;     // whether the function table has Clank's radial at its places
+    std::int32_t radial_choice = -1;  // radial_select_choice, as Ratchet & Clank's radial leaves it
     int level = 0;
     int swaps = 0;
     std::int32_t last_mode = 0;
@@ -176,13 +178,54 @@ struct Fake {
         return 0;
     }
     bool open() const { return rd<std::uint32_t>(kRecord + 0x34) != 0; }
+    bool radial() const {
+        const gcw::RadialCallbacks cb = gcw::radial_callbacks(d.ntsc, level);
+        return cb.update != 0 && rd<std::uint32_t>(kRecord + 0x34) == cb.update;
+    }
+    // Ratchet & Clank's initialize_four_slot_hud_selector and its radial's update
+    // (weapon_hud_and_counters.c:1460-1590), cut to what the pause sees: the stick's four sectors,
+    // radial_select_choice while Triangle is up, the fade, the close.
+    void radial_init() {
+        wr<std::int32_t>(d.slot_count, 4);
+        wr<std::int32_t>(kRecord + 0x74, -2);
+        wr<std::int32_t>(kRecord + 0x78, 30);
+    }
+    void radial_update() {
+        wr<std::int32_t>(kRecord + 0x6C, 0x18);
+        const float x = rd<float>(d.pad + gcw::kPadStickX), y = rd<float>(d.pad + gcw::kPadStickY);
+        const float len = std::sqrt(x * x + y * y);
+        if (len > 0.9f) {
+            const float ang = std::atan2(y / len, x / len);
+            wr<std::int32_t>(kRecord + 0x74,
+                             static_cast<int>((ang + 2 * kPi + kPi / 2 + kPi / 4) * (4 / (2 * kPi))) % 4);
+        }
+        std::uint8_t f0 = rd<std::uint8_t>(kRecord + 0x70);
+        if (!(rd<std::uint32_t>(d.pad + gcw::kPadHeldUnmasked) & 0x10)) {
+            const std::int32_t sel = rd<std::int32_t>(kRecord + 0x74);
+            radial_choice = sel < 0 ? 0 : 0x30 + sel;
+            if (f0 != 0) --f0;
+        } else if (f0 < 8) {
+            ++f0;
+        }
+        wr<std::uint8_t>(kRecord + 0x70, f0);
+        if (f0 == 0) {
+            remove(rd<std::int32_t>(kRecord + 0x64));
+            wr<std::int32_t>(kRecord + 0x6C, -6);
+        }
+    }
     // update_hud_elements(1): the record's pending init, then its update.
     int update_hud(int) {
         if (rd<std::int32_t>(kRecord + 0x68) != 0) {
             wr<std::int32_t>(kRecord + 0x68, 0);
-            gc::shim().selector_init(kRecord);
+            if (radial()) {
+                radial_init();
+            } else {
+                gc::shim().selector_init(kRecord);
+            }
         }
-        if (open()) {
+        if (radial()) {
+            radial_update();
+        } else if (open()) {
             gc::shim().selector_update(kRecord);
         }
         return 0;
@@ -218,8 +261,13 @@ struct Fake {
             hero_switch();
         }
         if (opener && (rd<std::uint32_t>(d.pad + gcw::kPadPressed) & 0x10) != 0) {
-            const gcw::LevelCallbacks cb = gcw::level_callbacks(d.ntsc, level);
-            queue(3, 0, cb.selector_init, cb.selector_update, cb.selector_draw, 0, 0);
+            if (rd<std::uint8_t>(d.hero + gcw::kHeroVehicleMode) == 1) {
+                const gcw::RadialCallbacks cb = gcw::radial_callbacks(d.ntsc, level);
+                queue(3, 0, cb.init, cb.update, cb.draw, 0, 0);
+            } else {
+                const gcw::LevelCallbacks cb = gcw::level_callbacks(d.ntsc, level);
+                queue(3, 0, cb.selector_init, cb.selector_update, cb.selector_draw, 0, 0);
+            }
         }
         update_hud(1);
     }
@@ -319,6 +367,8 @@ void set_up(Fake& f, bool ntsc, bool pause, std::uint32_t exe_shift = 0) {
     f.d = gcw::disc_for(ntsc);
     const std::uint32_t exe_mode = f.d.game_mode;
     f.d.game_mode += exe_shift;
+    // The fake has one HUD record, at PAL's place, for both discs.
+    f.d.hud_chan_slots = kRecord - 3 * 0x90;
     f.m = gc::Memory{f.ram.data()};
     const gcw::Disc& d = f.d;
     f.wr<float>(d.frame_scale, ntsc ? 1.0f : 50.0f / 60.0f);
@@ -388,6 +438,14 @@ void set_up(Fake& f, bool ntsc, bool pause, std::uint32_t exe_shift = 0) {
         for (int i = 0; i < 6; ++i) {
             known = known || (at[i] == address && std::strcmp(names[i], name) == 0);
         }
+        const gcw::RadialCallbacks r = gcw::radial_callbacks(g_fake->d.ntsc, g_fake->level);
+        const char* const* rnames = g_fake->d.ntsc ? gcw::kRadialNamesNtsc : gcw::kRadialNamesPal;
+        const std::uint32_t rat[3] = {r.init, r.update, r.draw};
+        for (int i = 0; i < 3; ++i) {
+            if (rat[i] != 0 && rat[i] == address && std::strcmp(rnames[i], name) == 0) {
+                return g_fake->match_radial;
+            }
+        }
         return g_fake->match_code && known;
     };
     g.mode_freeze_init = [](int k, int a, int b) { g_fake->freeze_init(k, a, b); };
@@ -444,7 +502,8 @@ void set_up(Fake& f, bool ntsc, bool pause, std::uint32_t exe_shift = 0) {
     g.draw_debug_profiler = [] {
         // The world's render: the HUD's draw callbacks.
         ++g_fake->renders;
-        if (g_fake->open()) {
+        // Clank's radial draws itself (draw_hud_radial_selector_panel).
+        if (g_fake->open() && !g_fake->radial()) {
             gc::shim().selector_draw(kRecord);
         }
     };
@@ -1022,11 +1081,21 @@ void test_gate_conditions() {
     }
     // A refused press stays in the pad's history for the window: cleared before the next case.
     auto forget = [&] { f.wr<std::int32_t>(f.d.pad + gcw::kPadHistCount, 0); };
-    // In Clank's mode (1): Ratchet & Clank's four-slot radial is the game's; no paused open.
+    // In Clank's mode (1) in a level whose radial is not where the catalogue has it: no paused open.
     f.wr<std::uint8_t>(f.d.hero + gcw::kHeroVehicleMode, 1);
+    f.match_radial = false;
+    gc::shim().connect(-1);
+    gc::shim().connect(f.level);
     play(f, 0x10);
     CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    CHECK(f.logged("Clank's radial callbacks were not found"));
     forget();
+    f.match_radial = true;
+    gc::shim().connect(-1);
+    gc::shim().connect(f.level);
+    for (int i = 0; i < 12; ++i) {
+        play(f, 0);
+    }
     f.wr<std::uint8_t>(f.d.hero + gcw::kHeroVehicleMode, 0);
     play(f, 0);
     // The slot locked, then fewer than 8 ticks since the level's mode changed: no open.
@@ -1553,6 +1622,105 @@ void test_quick_swap() {
 
 }  // namespace
 
+// Clank's Gadgebot radial (vehicle mode 1), as Going Commando's gate pauses its mode 1: a held
+// Triangle holds the world while Ratchet & Clank's own four-slot radial is open; the command is
+// chosen with the stick, and letting go ends the pause, the radial's choice left for the
+// Gadgebots and its fade-out in play.
+void test_clank_radial_paused(bool ntsc) {
+    Fake f;
+    f.opener = true;
+    set_up(f, ntsc, true);
+    CHECK(gc::shim().radial_path_available());
+    f.wr<std::uint8_t>(f.d.hero + gcw::kHeroVehicleMode, 1);
+    for (int i = 0; i < 12; ++i) {
+        play(f, 0);
+    }
+    // The game's own Triangle opens the radial at once; the held press pauses it.
+    play(f, 0x10);
+    CHECK(f.radial());
+    int n = 0;
+    while (f.rd<std::int32_t>(f.d.game_mode) == 0 && n < 20) {
+        play(f, 0x10);
+        ++n;
+    }
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 4);
+    CHECK(gc::shim().radial_freeze());
+    CHECK(f.logged("Clank's radial callbacks found"));
+    const int ticks = f.play_ticks;
+    // Held, with the stick up and then right: the world holds, the radial stays and follows it.
+    for (int i = 0; i < 60; ++i) {
+        freeze(f, 0x10, 0.0f, -1.0f);
+    }
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 4);
+    CHECK_EQ(f.play_ticks, ticks);
+    CHECK(f.radial());
+    CHECK(f.logged("Clank's radial is open in the pause"));
+    const std::int32_t up = selected(f);
+    CHECK(up >= 0 && up < 4);
+    const int clicks = f.clicks;
+    for (int i = 0; i < 5; ++i) {
+        freeze(f, 0x10, 1.0f, 0.0f);
+    }
+    const std::int32_t right = selected(f);
+    CHECK(right >= 0 && right < 4 && right != up);
+    CHECK_EQ(f.clicks, clicks + 1);
+    CHECK_EQ(f.radial_choice, -1);
+    // Let go: the command is chosen at once, and the pause ends within a few ticks.
+    n = 0;
+    while (f.rd<std::int32_t>(f.d.game_mode) == 4 && n < 30) {
+        freeze(f, 0);
+        ++n;
+    }
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    CHECK(n <= 4);
+    CHECK_EQ(f.radial_choice, 0x30 + right);
+    CHECK(!f.logged("watchdog"));
+    CHECK(f.continue_group >= 1);
+    CHECK(!gc::shim().radial_freeze());
+    // The radial fades out in play and closes; no second open from the same press.
+    for (int i = 0; i < 12; ++i) {
+        play(f, 0);
+    }
+    CHECK(!f.open());
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    CHECK_EQ(f.radial_choice, 0x30 + right);
+}
+
+// "Pause while open" off: Clank's radial is the game's, over the running game.
+void test_clank_radial_unpaused() {
+    Fake f;
+    f.opener = true;
+    set_up(f, false, false);
+    f.wr<std::uint8_t>(f.d.hero + gcw::kHeroVehicleMode, 1);
+    for (int i = 0; i < 12; ++i) {
+        play(f, 0);
+    }
+    for (int i = 0; i < 30; ++i) {
+        play(f, 0x10, 1.0f, 0.0f);
+        CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    }
+    CHECK(f.radial());
+    play(f, 0);
+    CHECK(f.radial_choice >= 0x30);
+}
+
+// A level without Clank's sections has no radial: in mode 1 the gate does not open.
+void test_clank_radial_absent() {
+    Fake f;
+    f.level = 3;
+    set_up(f, false, true);
+    CHECK(!gc::shim().radial_path_available());
+    CHECK(gc::shim().paused_path_available());
+    f.wr<std::uint8_t>(f.d.hero + gcw::kHeroVehicleMode, 1);
+    for (int i = 0; i < 12; ++i) {
+        play(f, 0);
+    }
+    for (int i = 0; i < 20; ++i) {
+        play(f, 0x10);
+    }
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+}
+
 int main() {
     test_frames_and_ticks();
     test_pad_history_and_press_window();
@@ -1579,6 +1747,10 @@ int main() {
     test_watchdog_update_bypassed();
     test_watchdog_record_never_opens();
     test_quick_swap();
+    test_clank_radial_paused(false);
+    test_clank_radial_paused(true);
+    test_clank_radial_unpaused();
+    test_clank_radial_absent();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

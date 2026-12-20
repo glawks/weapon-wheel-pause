@@ -13,6 +13,9 @@ Ratchet & Clank:
   Triangle and the weapon is equipped.
 - **Double tap Triangle**: the quick swap to your previous weapon, as in Going Commando, without
   opening the quick select.
+- **As Clank, hold Triangle**: the world holds while Clank's Gadgebot command wheel is open, as
+  Going Commando pauses its own four-slot radial. Pick a command with the stick or the d-pad and let
+  go of Triangle to give it. The wheel and the commands are Ratchet & Clank's own.
 - The ring, its icons, the slots and their neighbours, the names and the ammo format are Ratchet &
   Clank's own, read from your game.
 
@@ -40,8 +43,8 @@ Android ARM64.
 
 ## Settings
 
-- **Pause while open** (on): Going Commando's option. On, the world holds while the quick select is
-  open. Off, it opens over the running game, from Ratchet & Clank's own Triangle, as Going Commando
+- **Pause while open** (on): Going Commando's option. On, the world holds while the quick select (or
+  Clank's Gadgebot command wheel) is open. Off, it opens over the running game, from Ratchet & Clank's own Triangle, as Going Commando
   does with the option off.
 - **Hold before pausing** (A little longer): how long Triangle is held before the pause.
   - *Going Commando*: its own 4 frames (a 15th of a second).
