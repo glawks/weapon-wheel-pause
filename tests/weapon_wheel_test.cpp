@@ -83,7 +83,8 @@ struct Fake {
     bool match_code = true;    // whether the function table has the callbacks at their places
     bool block_selector = false;  // queue_animation_update refuses the quick select's record
     bool match_radial = true;     // whether the function table has Clank's radial at its places
-    std::int32_t radial_choice = -1;  // radial_select_choice, as Ratchet & Clank's radial leaves it
+    std::int32_t radial_choice = -1;
+    bool radial_masks = false;  // the radial asked UpdatePad's mode 2 for the next poll  // radial_select_choice, as Ratchet & Clank's radial leaves it
     int level = 0;
     int swaps = 0;
     std::int32_t last_mode = 0;
@@ -192,6 +193,8 @@ struct Fake {
     }
     void radial_update() {
         wr<std::int32_t>(kRecord + 0x6C, 0x18);
+        // g_controller_state.mode = 2: the next poll keeps only Start and Select in the masked words.
+        radial_masks = true;
         const float x = rd<float>(d.pad + gcw::kPadStickX), y = rd<float>(d.pad + gcw::kPadStickY);
         const float len = std::sqrt(x * x + y * y);
         if (len > 0.9f) {
@@ -334,9 +337,13 @@ struct Fake {
         const std::uint32_t released = last_held & ~held;
         last_held = held;
         const std::uint32_t p = d.pad;
-        wr<std::uint32_t>(p + gcw::kPadHeld, held);
-        wr<std::uint32_t>(p + gcw::kPadPressed, pressed);
-        wr<std::uint32_t>(p + 0x1A8, released);
+        // UpdatePad's masks (pad.c:247-264): mode 2 keeps only 0x900 in the masked words.
+        // (Modelled for the radial only, which sets it each tick it runs.)
+        const std::uint32_t keep = radial_masks ? 0x900u : 0xFFFFFFFFu;
+        radial_masks = false;
+        wr<std::uint32_t>(p + gcw::kPadHeld, held & keep);
+        wr<std::uint32_t>(p + gcw::kPadPressed, pressed & keep);
+        wr<std::uint32_t>(p + 0x1A8, released & keep);
         wr<std::uint32_t>(p + gcw::kPadRawReleased, released);
         wr<std::uint32_t>(p + gcw::kPadHeldUnmasked, held);
         wr<std::uint32_t>(p + gcw::kPadPressedUnmasked, pressed);

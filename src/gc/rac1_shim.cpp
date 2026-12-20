@@ -772,12 +772,20 @@ void Shim::update_play(const std::function<void()>& original) {
     // The request's state before this tick's state machine (run once, inside the copied gate, at
     // Going Commando's place) and the masked held word it reads.
     const int request_before = gc_shim_hud_flag_b;
-    const bool held = (m.read<std::uint32_t>(a.pad + kPadHeld) & kTriangle) != 0;
+    // As Clank, the held word the request reads is the unmasked one: Ratchet & Clank's radial asks
+    // UpdatePad for its mode 2 each tick it is open (update_hud_radial_selector_selection_and_visibility:
+    // g_controller_state.mode = 2), which leaves only Start and Select in the masked words, so a
+    // held Triangle reads as let go there and the request would cancel itself.
+    const bool clank = hero_is_clank();
+    const std::uint32_t held_word = a.pad + (clank ? kPadHeldUnmasked : kPadHeld);
+    const bool held = (m.read<std::uint32_t>(held_word) & kTriangle) != 0;
     const bool swap_flag = gc_shim_hud_flag_a != 0;
     int took = 0;
     {
         CopyScope scope(*this);
+        gc_shim_pad_held = host(held_word);
         took = level_update_game_frame_input();
+        gc_shim_pad_held = host(a.pad + kPadHeld);
     }
     // One line a press: the request's (trace_request) when the press asks for the quick select, else
     // why the gate did not.
