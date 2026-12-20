@@ -25,7 +25,7 @@ decompilation. The original MIT notice of Moritz Wallinger and glawks is kept in
 
 ## What's new in 2.0.3
 
-- As Clank, holding Triangle pauses the game while the Gadgebot command wheel is open ("Pause while open"); letting go gives the command and the game goes on.
+- As Clank, holding Triangle pauses the game while the Gadgebot command wheel is open (new setting **Pause Clank's Gadgebot wheel**, on by default); letting go gives the command and the game goes on.
 
 ## What's new in 2.0.2
 
@@ -50,6 +50,9 @@ Android ARM64.
 - **Pause while open** (on): Going Commando's option. On, the world holds while the quick select (or
   Clank's Gadgebot command wheel) is open. Off, it opens over the running game, from Ratchet & Clank's own Triangle, as Going Commando
   does with the option off.
+- **Pause Clank's Gadgebot wheel** (on): as Clank, a held Triangle also pauses the game while the
+  Gadgebot command wheel is open (with Pause while open on). Off, Clank's wheel opens over the running
+  game, as in Ratchet & Clank.
 - **Hold before pausing** (A little longer): how long Triangle is held before the pause.
   - *Going Commando*: its own 4 frames (a 15th of a second).
   - *A little longer*, **the default, longer than Going Commando's**: 8 frames. A natural tap is

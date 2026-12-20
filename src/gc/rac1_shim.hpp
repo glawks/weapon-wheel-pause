@@ -188,6 +188,9 @@ public:
     // The settings: Going Commando's option byte (pause while open), the click, and the HUD-open
     // request's countdown in Going Commando's frames (its own 4, or longer: "Hold before pausing").
     void set_options(bool pause, bool click, int open_delay_frames = kGcOpenDelay);
+    // "Pause Clank's Gadgebot wheel": whether the gate pauses Clank's radial too.
+    void set_clank_pause(bool on) { m_clank_pause = on; }
+    bool clank_pause() const { return m_clank_pause; }
     // The level whose program is loaded (-1: none): its addresses, again only when it changed.
     void connect(int level);
 
@@ -304,6 +307,7 @@ private:
     // The freeze is Clank's radial (the hero in vehicle mode 1 when the gate opened it), and its
     // selection before this tick's update (the click).
     bool m_radial = false;
+    bool m_clank_pause = true;
     std::int32_t m_radial_selected = -2;
     bool m_paused_disabled = false;
     std::vector<std::string> m_logged;

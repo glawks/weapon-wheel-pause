@@ -526,7 +526,7 @@ bool Shim::selector_open_allowed() const {
     return m.read<std::uint8_t>(h + kHeroSwitchLock) != 2 && m.read<std::int32_t>(a.timed_hud_visible) == 0 &&
            (m.read<std::uint8_t>(h + kHeroUseLocked) == 0 || override_locks) &&
            (m.read<std::uint8_t>(h + kHeroSelectBlocked) == 0 || override_locks) &&
-           (vehicle == 0 || vehicle == 1 || vehicle == 3);
+           (vehicle == 0 || (vehicle == 1 && m_clank_pause) || vehicle == 3);
 }
 
 bool Shim::hero_is_clank() const {
@@ -557,6 +557,7 @@ std::string Shim::describe_gate() const {
     first(m.read<std::int32_t>(a.timed_hud_visible) != 0, "a timed HUD shows");
     first(m.read<std::uint8_t>(h + kHeroUseLocked) != 0 && !override_locks, "the item use is locked");
     first(m.read<std::uint8_t>(h + kHeroSelectBlocked) != 0 && !override_locks, "the item select is blocked");
+    first(vehicle == 1 && !m_clank_pause, "Clank, with \"Pause Clank's Gadgebot wheel\" off");
     first(vehicle != 0 && vehicle != 1 && vehicle != 3, "not on foot or Clank (vehicle mode)");
     first(loop_mode != 0, "the level's game mode is not 0");
     first(gc_shim_input_block != 0, "input blocked");

@@ -38,6 +38,13 @@
       "description": "Going Commando's option: the world holds while the quick select is open (its game mode 4). Off: it opens over the running game, from Ratchet & Clank's own Triangle."
     },
     {
+      "key": "clank_pause",
+      "name": "Pause Clank's Gadgebot wheel",
+      "type": "bool",
+      "default": true,
+      "description": "As Clank, a held Triangle also pauses the game while the Gadgebot command wheel is open (with \"Pause while open\" on). Off: Clank's wheel opens over the running game, as in Ratchet & Clank."
+    },
+    {
       "key": "open_delay",
       "name": "Hold before pausing",
       "type": "choice",

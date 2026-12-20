@@ -1711,6 +1711,35 @@ void test_clank_radial_unpaused() {
     CHECK(f.radial_choice >= 0x30);
 }
 
+// "Pause Clank's Gadgebot wheel" off: Clank's radial stays unpaused; Ratchet's quick select still pauses.
+void test_clank_radial_setting_off() {
+    Fake f;
+    f.opener = true;
+    set_up(f, false, true);
+    gc::shim().set_clank_pause(false);
+    f.wr<std::uint8_t>(f.d.hero + gcw::kHeroVehicleMode, 1);
+    for (int i = 0; i < 12; ++i) {
+        play(f, 0);
+    }
+    for (int i = 0; i < 30; ++i) {
+        play(f, 0x10, 1.0f, 0.0f);
+        CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 0);
+    }
+    CHECK(f.radial());
+    CHECK(f.logged("Pause Clank's Gadgebot wheel"));
+    play(f, 0);
+    CHECK(f.radial_choice >= 0x30);
+    for (int i = 0; i < 12; ++i) {
+        play(f, 0);
+    }
+    f.wr<std::int32_t>(f.d.pad + gcw::kPadHistCount, 0);
+    f.wr<std::uint8_t>(f.d.hero + gcw::kHeroVehicleMode, 0);
+    for (int i = 0; i < 20 && f.rd<std::int32_t>(f.d.game_mode) == 0; ++i) {
+        play(f, 0x10);
+    }
+    CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 4);
+}
+
 // A level without Clank's sections has no radial: in mode 1 the gate does not open.
 void test_clank_radial_absent() {
     Fake f;
@@ -1757,6 +1786,7 @@ int main() {
     test_clank_radial_paused(false);
     test_clank_radial_paused(true);
     test_clank_radial_unpaused();
+    test_clank_radial_setting_off();
     test_clank_radial_absent();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -207,6 +207,7 @@ int open_delay_frames(const std::string& choice) {
 void read_settings(openrac::Mod& mod) {
     layer().set_options(mod.setting<bool>("pause"), mod.setting<bool>("click"),
                         open_delay_frames(mod.setting<std::string>("open_delay")));
+    layer().set_clank_pause(mod.setting<bool>("clank_pause"));
 }
 
 void connect() { layer().connect(g_mod->loaded_level()); }
