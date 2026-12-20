@@ -509,6 +509,11 @@ void set_up(Fake& f, bool ntsc, bool pause, std::uint32_t exe_shift = 0) {
     g.draw_debug_profiler = [] {
         // The world's render: the HUD's draw callbacks.
         ++g_fake->renders;
+        // draw_hero_glow_quads in Clank's mode: the antenna glow lowered, not put back.
+        if (g_fake->rd<std::uint8_t>(g_fake->d.hero + gcw::kHeroVehicleMode) == 1) {
+            const std::uint32_t z = g_fake->d.hero + gcw::kHeroGlowPosition + 8;
+            g_fake->wr<float>(z, g_fake->rd<float>(z) - 0.02f);
+        }
         // Clank's radial draws itself (draw_hud_radial_selector_panel).
         if (g_fake->open() && !g_fake->radial()) {
             gc::shim().selector_draw(kRecord);
@@ -1654,6 +1659,8 @@ void test_clank_radial_paused(bool ntsc) {
     CHECK(gc::shim().radial_freeze());
     CHECK(f.logged("Clank's radial callbacks found"));
     const int ticks = f.play_ticks;
+    const std::uint32_t glow_z = f.d.hero + gcw::kHeroGlowPosition + 8;
+    const float glow = f.rd<float>(glow_z);
     // Held, with the stick up and then right: the world holds, the radial stays and follows it.
     for (int i = 0; i < 60; ++i) {
         freeze(f, 0x10, 0.0f, -1.0f);
@@ -1661,6 +1668,8 @@ void test_clank_radial_paused(bool ntsc) {
     CHECK_EQ(f.rd<std::int32_t>(f.d.game_mode), 4);
     CHECK_EQ(f.play_ticks, ticks);
     CHECK(f.radial());
+    // Clank's antenna glow stays where it was through the pause's pictures.
+    CHECK(f.rd<float>(glow_z) == glow);
     CHECK(f.logged("Clank's radial is open in the pause"));
     const std::int32_t up = selected(f);
     CHECK(up >= 0 && up < 4);

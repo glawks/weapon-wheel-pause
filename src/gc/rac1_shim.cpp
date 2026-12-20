@@ -969,7 +969,20 @@ void Shim::freeze_draw(const std::function<void()>& original) {
                                   "for this session (it opens over the running game)", true);
         end_paused("rac1.freeze.update did not run");
     }
+    // Clank's antenna glow: draw_hero_glow_quads lowers single_point_glow_position in Clank's mode
+    // with every picture and leaves it there, counting on the hero's update to set it again the
+    // next tick. The pause draws with no tick between, so the glow would sink down the screen:
+    // its place is kept across the picture, as a tick would set it.
+    const std::uint32_t glow = m_level.at.hero + kHeroGlowPosition;
+    const bool clank = hero_is_clank();
+    std::uint8_t saved[16];
+    if (clank) {
+        std::memcpy(saved, m.at(glow), sizeof saved);
+    }
     gfx_render_frame_extra_layers();
+    if (clank) {
+        std::memcpy(m.at(glow), saved, sizeof saved);
+    }
 }
 
 // The provider returns native item IDs only. Use host-side copies of the eight

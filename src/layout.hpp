@@ -20,6 +20,10 @@ constexpr std::uint32_t kHeroSwitchLock = 0x10ACu;
 constexpr std::uint32_t kHeroItem = 0x10B8u;
 // unk1B2 (NTSC: item_select_override_timer): nonzero lets the quick select open over the item locks.
 constexpr std::uint32_t kHeroSelectOverride = 0x1B2u;
+// single_point_glow_position (Vec4): where Clank's antenna glow is drawn. The hero's update sets it
+// each tick; its draw callback (draw_hero_glow_quads) lowers it in Clank's mode each picture and
+// does not put it back.
+constexpr std::uint32_t kHeroGlowPosition = 0x1D80u;
 // unk1FF5: what the quick select sets for item 0x18 in place of a pending item.
 constexpr std::uint32_t kHeroItem18 = 0x1FF5u;
 // vehicle_mode: 0 on foot, 1 Clank (the four-slot radial), 2 a vehicle, 3 (the quick select's other
