@@ -22,6 +22,7 @@
 //   rac1.hud.quick_select.update    update and draw, paused or not ("Pause while open" off: Ratchet &
 //   rac1.hud.quick_select.draw      Clank's own Triangle opens it, Going Commando's code runs it)
 // The first three need OpenRAC with mod interface 1.39 and those hook points (sdk.lock's commit).
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +71,59 @@ bool g_report_valid = false;
 std::uint8_t g_report_high = 0xff;
 
 gc::Shim& layer() { return gc::shim(); }
+
+// EQS's in-game font choice, drawn as EQS draws it on its own wheel: one HUD line in the game's
+// small font, a little below the full-size print's place.
+constexpr float kSmallLabelDrop = 33.f;
+constexpr float kSmallLabelScale = 1.f;
+// Frames since the small label's HUD line was last set; -1 with no line up.
+int g_hud_label_age = -1;
+std::string g_label_path_logged;
+
+bool eqs_wants_native_font() { return eqs_label_style && eqs_label_style->native_font() == 1; }
+
+// Logged once per change, so testers can report which renderer drew the label.
+void log_label_path(const std::string& path) {
+    if (g_label_path_logged == path) return;
+    g_label_path_logged = path;
+    g_mod->info("Weapon Wheel Pause: in-game font page label drawn with " + path);
+}
+void clear_small_label() {
+    if (g_hud_label_age < 0) return;
+    g_mod->hud_text_set({});
+    g_hud_label_age = -1;
+}
+// A HUD line stays until it is replaced, so it is taken off once the wheel stops drawing it.
+void age_small_label() {
+    if (g_hud_label_age < 0) return;
+    // Allow a frame of slack between the HUD draw and the frame callback.
+    if (++g_hud_label_age > 2 || !eqs_wants_native_font()) clear_small_label();
+}
+// For play and this mod's own pause: the pause counts as a menu phase, but its picture draws the
+// game's HUD, and the HUD's lines with it. Other menus hide them. False: the caller prints the label.
+bool publish_small_label(int x, int y, int lines, unsigned fade, const char* label) {
+    const auto phase = g_mod->play_status().phase;
+    if (phase != OPENRAC_PLAY_PLAYING && !(phase == OPENRAC_PLAY_MENU && layer().in_wheel_freeze())) {
+        log_label_path("native print (play phase " + std::to_string(phase) + ")");
+        return false;
+    }
+    const float screen_h = (lines == 448 || lines == 512) ? static_cast<float>(lines) : 448.f;
+    openrac_hud_text line{};
+    std::snprintf(line.text, sizeof line.text, "%s", label);
+    line.x = std::clamp(static_cast<float>(x) / 512.f, 0.f, 1.f);
+    line.y = std::clamp((static_cast<float>(y) + kSmallLabelDrop) / screen_h, 0.f, 1.f);
+    line.scale = kSmallLabelScale;
+    line.rgba[0] = line.rgba[1] = line.rgba[2] = 0xf0;
+    line.rgba[3] = static_cast<std::uint8_t>((fade * 255u + 4u) / 8u);
+    line.flags = OPENRAC_HUD_SMALL | OPENRAC_HUD_SHADOW;
+    if (!g_mod->hud_text_set({line})) {
+        log_label_path("native print (hud_text_set refused)");
+        return false;
+    }
+    log_label_path("small HUD font");
+    g_hud_label_age = 0;
+    return true;
+}
 
 struct KeyboardWheelBindings {
     bool loaded = false;
@@ -319,13 +373,17 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
         const auto lines = m->memory().read<std::int32_t>(m->relocate(ntsc ? 0x0013E504u : 0x0013E604u));
         const float sy = (lines == 448 || lines == 512) ? 448.f / lines : 1.f;
         // Asked on every draw, so a change in the launcher applies while the game runs.
-        if (eqs_label_style && eqs_label_style->native_font() == 1) {
+        if (eqs_wants_native_font()) {
             g_label.clear();
-            return false;  // the shim prints the label in the game's own font
+            // Refused: the shim prints the label in the game's own (large) font.
+            return publish_small_label(x, y, lines, fade, label);
         }
         return g_label.publish(static_cast<float>(x), y * sy, fade, label);
     };
-    g.eqs_label_clear = [] { g_label.clear(); };
+    g.eqs_label_clear = [] {
+        g_label.clear();
+        clear_small_label();
+    };
     g.log = [m](const char* what) { m->warn(std::string("Weapon Wheel Pause: ") + what); };
     g.info = [m](const char* what) { m->info(std::string("Weapon Wheel Pause: ") + what); };
 }
@@ -374,6 +432,7 @@ void load(openrac::Mod& mod) {
         original(pad, report, size);
     });
     mod.on_frame([] {
+        age_small_label();
         const auto status = g_mod->play_status();
         if (g_mod->loaded_level() < 0 ||
             (status.phase != OPENRAC_PLAY_PLAYING && status.phase != OPENRAC_PLAY_MENU))
@@ -419,4 +478,4 @@ void load(openrac::Mod& mod) {
 
 }  // namespace
 
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.3", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.4", load)
