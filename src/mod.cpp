@@ -99,10 +99,11 @@ void age_small_label() {
     // Allow a frame of slack between the HUD draw and the frame callback.
     if (++g_hud_label_age > 2 || !eqs_wants_native_font()) clear_small_label();
 }
-// OpenRAC hides HUD lines under menus, so this is for play only. False: the caller prints the label.
+// For play and this mod's own pause: the pause counts as a menu phase, but its picture draws the
+// game's HUD, and the HUD's lines with it. Other menus hide them. False: the caller prints the label.
 bool publish_small_label(int x, int y, int lines, unsigned fade, const char* label) {
     const auto phase = g_mod->play_status().phase;
-    if (phase != OPENRAC_PLAY_PLAYING) {
+    if (phase != OPENRAC_PLAY_PLAYING && !(phase == OPENRAC_PLAY_MENU && layer().in_wheel_freeze())) {
         log_label_path("native print (play phase " + std::to_string(phase) + ")");
         return false;
     }
