@@ -478,4 +478,4 @@ void load(openrac::Mod& mod) {
 
 }  // namespace
 
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.3", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.4", load)

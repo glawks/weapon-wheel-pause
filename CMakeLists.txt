@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(weapon_wheel_pause VERSION 2.0.3 LANGUAGES C CXX)
+project(weapon_wheel_pause VERSION 2.0.4 LANGUAGES C CXX)
 
 include(CTest)
 
