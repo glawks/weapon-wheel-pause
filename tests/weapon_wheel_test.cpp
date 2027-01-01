@@ -5,6 +5,7 @@
 // game functions that do what Ratchet & Clank's do with them (mode_freeze_init, queue_animation_update
 // and update_hud_elements on one HUD record, the sound and music calls counted, the draws recorded).
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -227,10 +228,11 @@ struct Fake {
         return 0;
     }
     // OpenRAC's quick select pages for the weapons mods add (port/game/common/mod_weapon_wheel.inc):
-    // `added_weapon` is on a second page, R1 turns the page, and the page shown is a copy on the
-    // guest stack around the hook's update and draw.
-    std::int32_t added_weapon = 0;
-    int mod_page = 0;
+    // the pages after the game's own, as item ids (none empty: no paging). R1 turns the page, and the
+    // page shown is a copy on the guest stack around the hook's update and draw.
+    bool paging = false;
+    std::vector<std::array<std::int32_t, 8>> mod_pages;
+    std::size_t mod_page = 0;
     void with_mod_page(const std::function<void()>& call) {
         const std::uint32_t old_table = rd<std::uint32_t>(d.slot_tables);
         const std::int32_t old_index = rd<std::int32_t>(d.page);
@@ -238,8 +240,9 @@ struct Fake {
         std::memset(ram.data() + frame, 0, 64);
         std::memcpy(ram.data() + slots, ram.data() + rd<std::uint32_t>(old_table), gc::kPageBytes);
         for (std::uint32_t i = 0; mod_page != 0 && i < 8; ++i) {
-            wr<std::int32_t>(slots + i * 28, i == 0 ? 0xE900 + added_weapon : 0);
-            wr<std::int32_t>(slots + i * 28 + 0x18, i == 0 ? added_weapon : 0);
+            const std::int32_t id = mod_pages[mod_page - 1][i];
+            wr<std::int32_t>(slots + i * 28, id != 0 ? 0xE900 + id : 0);
+            wr<std::int32_t>(slots + i * 28 + 0x18, id);
         }
         wr<std::uint32_t>(frame, slots);
         wr<std::uint32_t>(d.slot_tables, frame);
@@ -249,27 +252,29 @@ struct Fake {
         wr<std::int32_t>(d.page, old_index);
     }
     void selector_update() {
-        if (added_weapon == 0) {
+        if (!paging) {
             gc::shim().selector_update(kRecord);
             return;
         }
         const std::uint32_t pressed = rd<std::uint32_t>(d.pad + gcw::kPadPressed);
-        if ((rd<std::uint32_t>(d.pad + gcw::kPadHeld) & 0x10) != 0 && (pressed & 0x08) != 0) {
-            mod_page ^= 1;
-            wr<std::int32_t>(kRecord + gcw::kRecordSelected, 0);
+        if (!mod_pages.empty() && (rd<std::uint32_t>(d.pad + gcw::kPadHeld) & 0x10) != 0 && (pressed & 0x08) != 0) {
+            mod_page = (mod_page + 1) % (mod_pages.size() + 1);
+            std::int32_t focus = 0;
+            while (mod_page != 0 && focus < 8 && mod_pages[mod_page - 1][static_cast<std::size_t>(focus)] == 0) ++focus;
+            wr<std::int32_t>(kRecord + gcw::kRecordSelected, focus);
             wr<std::uint32_t>(d.pad + gcw::kPadPressed, pressed & ~0x08u);
         }
         with_mod_page([] { gc::shim().selector_update(kRecord); });
     }
     void selector_draw() {
-        if (added_weapon == 0) {
+        if (!paging) {
             gc::shim().selector_draw(kRecord);
             return;
         }
         std::int32_t saved[8];
         std::memcpy(saved, ram.data() + d.slot_items, sizeof saved);
-        for (std::uint32_t i = 0; mod_page != 0 && i < 8; ++i) {
-            wr<std::int32_t>(d.slot_items + 4 * i, i == 0 ? added_weapon : 0);
+        if (mod_page != 0) {
+            std::memcpy(ram.data() + d.slot_items, mod_pages[mod_page - 1].data(), sizeof saved);
         }
         with_mod_page([] { gc::shim().selector_draw(kRecord); });
         std::memcpy(ram.data() + d.slot_items, saved, sizeof saved);
@@ -1042,94 +1047,206 @@ void test_eqs_paused_page_commit() {
     gc::shim().game.eqs_page = {};
 }
 
-// Lets go of Triangle and runs until the quick select has closed and equipped.
-void release(Fake& f) {
-    for (int i = 0; i < 20 && gc::shim().in_wheel_freeze(); ++i) freeze(f, 0);
-    for (int i = 0; i < 12; ++i) play(f, 0);
-    CHECK(!f.open());
+// The items drawn now, by their icons (get_icon_frame: icon * 8).
+std::vector<int> drawn(Fake& f) {
+    f.frames_drawn.clear();
+    f.texts.clear();
+    f.selector_draw();
+    std::vector<int> ids;
+    for (int frame : f.frames_drawn) ids.push_back(frame / 8 - 0xE900);
+    return ids;
 }
 
+constexpr std::int32_t kAdded = 0x1F;
+using Ids = std::vector<int>;
+const Ids kOwnPage{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x18};
+constexpr std::uint32_t kL1Button = 0x04, kR1Button = 0x08;
+
+// The quick select open, paused or over the running game, and a tick of it.
+struct Wheel {
+    Fake& f;
+    bool paused;
+    void tick(std::uint32_t buttons = 0, float x = 0.0f, float y = 0.0f) const {
+        if (paused) freeze(f, 0x10 | buttons, x, y);
+        else play(f, 0x10 | buttons, x, y);
+    }
+    void open() const {
+        if (paused) {
+            hold_until_freeze(f);
+        } else {
+            f.opener = true;
+        }
+        for (int i = 0; i < 12; ++i) tick();
+        CHECK(f.open());
+    }
+    void press(std::uint32_t button) const {
+        tick(button);
+        for (int i = 0; i < 6; ++i) tick();
+    }
+    void close() const {
+        if (paused) for (int i = 0; i < 20 && gc::shim().in_wheel_freeze(); ++i) freeze(f, 0);
+        for (int i = 0; i < 12; ++i) play(f, 0);
+        CHECK(!f.open());
+    }
+    std::int32_t pending() const { return f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem); }
+};
+
+// EQS's page service as EQS 2.1.2 has it: `pages` pages, the second and later ones with one item.
+struct FakeEqs {
+    std::uint32_t pages, page = 0, last = 0;
+    int turn(std::uint32_t event, std::uint32_t held, eqs_wheel_page_v2* out) {
+        if (event == EQS_WHEEL_END) return 1;
+        const std::uint32_t edges = held & ~last & 0x0C;
+        if (event == EQS_WHEEL_BEGIN) page = 0;
+        else if (event == EQS_WHEEL_UPDATE && edges == 0x08) page = (page + 1) % pages;
+        else if (event == EQS_WHEEL_UPDATE && edges == 0x04) page = (page + pages - 1) % pages;
+        if (event != EQS_WHEEL_DRAW) last = held;
+        out->page_count = pages;
+        out->page_index = page;
+        for (int& id : out->native_ids) id = 0;
+        out->native_ids[2] = 0x10 + static_cast<int>(page);
+        return 1;
+    }
+    void connect() {
+        gc::shim().game.eqs_page = [this](std::uint32_t e, std::uint32_t h, eqs_wheel_page_v2* o) { return turn(e, h, o); };
+    }
+};
+
+bool label(const Fake& f, const char* text) { return !f.texts.empty() && f.texts.back().text == text; }
+
 // With a mod that adds a weapon, OpenRAC keeps the page shown on the guest stack.
-void test_added_weapon_pages(bool ntsc) {
-    constexpr std::int32_t kAdded = 0x1F;
+void test_added_weapon_pages(bool ntsc, bool paused) {
     float x, y;
     stick_at(0.0f, x, y);
     // The stick's pick on the first page is the one made without the added weapon.
     std::int32_t picked[2];
     for (int added = 0; added < 2; ++added) {
         Fake f;
-        set_up(f, ntsc, true);
-        f.added_weapon = added != 0 ? kAdded : 0;
-        hold_until_freeze(f);
-        for (int i = 0; i < 12; ++i) freeze(f, 0x10);
-        for (int i = 0; i < 12; ++i) freeze(f, 0x10, x, y);
+        set_up(f, ntsc, paused);
+        f.paging = added != 0;
+        f.mod_pages = {{kAdded}};
+        const Wheel w{f, paused};
+        w.open();
+        CHECK(drawn(f) == kOwnPage);
+        CHECK_EQ(selected(f), -1);
+        for (int i = 0; i < 12; ++i) w.tick(0, x, y);
         CHECK(selected(f) >= 0);
-        CHECK_EQ(f.frames_drawn.empty(), false);
-        release(f);
-        picked[added] = f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem);
+        w.close();
+        picked[added] = w.pending();
         CHECK(picked[added] != 0);
     }
     CHECK_EQ(picked[0], picked[1]);
 
-    // R1 turns to the added weapon's page, draws it and equips it.
+    // R1 turns to the added weapon's page, draws it and equips it; again, and back to the first.
     Fake f;
-    set_up(f, ntsc, true);
-    f.added_weapon = kAdded;
-    hold_until_freeze(f);
-    for (int i = 0; i < 12; ++i) freeze(f, 0x10);
-    freeze(f, 0x10 | 0x08);
-    for (int i = 0; i < 12; ++i) freeze(f, 0x10);
-    CHECK_EQ(f.mod_page, 1);
-    f.texts.clear();
-    f.frames_drawn.clear();
-    f.selector_draw();
-    CHECK_EQ(f.frames_drawn.size(), 1u);
-    CHECK(!f.texts.empty() && f.texts.back().text == "Item11f");
-    release(f);
-    CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), kAdded);
+    set_up(f, ntsc, paused);
+    f.paging = true;
+    f.mod_pages = {{kAdded}};
+    const Wheel w{f, paused};
+    w.open();
+    w.press(kR1Button);
+    CHECK(drawn(f) == Ids{kAdded});
+    CHECK_EQ(f.mod_page, 1u);
+    CHECK(label(f, "Item11f"));
+    w.press(kR1Button);
+    CHECK(drawn(f) == kOwnPage);
+    CHECK_EQ(selected(f), -1);
+    w.press(kR1Button);
+    w.close();
+    CHECK_EQ(w.pending(), kAdded);
 }
 
-// The same with Expanded Quick Select: R1 turns both mods' pages. EQS's own page covers OpenRAC's.
-void test_added_weapon_with_eqs() {
+// A page with nothing on it (Giant Clank not owned: it blanks the stock weapons OpenRAC adds) is passed.
+void test_added_empty_pages(bool paused) {
     Fake f;
-    set_up(f, true, true);
-    f.added_weapon = 0x1F;
-    std::uint32_t page = 0, last = 0;
-    gc::shim().game.eqs_page = [&](std::uint32_t event, std::uint32_t held, eqs_wheel_page_v2* out) -> int {
-        if (event == EQS_WHEEL_END) return 1;
-        if (event == EQS_WHEEL_BEGIN) page = 0;
-        if (event == EQS_WHEEL_UPDATE) {
-            if ((held & ~last & 0x08) != 0) page = (page + 1) % 3;
-            last = held;
-        }
-        out->page_count = 3;
-        out->page_index = page;
-        out->native_ids[2] = 0x11;
-        return 1;
-    };
-    hold_until_freeze(f);
-    for (int i = 0; i < 12; ++i) freeze(f, 0x10);
-    freeze(f, 0x10 | 0x08);
-    freeze(f, 0x10);
-    CHECK_EQ(page, 1u);
-    CHECK_EQ(f.mod_page, 1);
-    freeze(f, 0x10 | 0x4000);
-    freeze(f, 0x10);
-    // Every turn of both, with the stick over the ring.
-    for (int turn = 0; turn < 6; ++turn) {
-        freeze(f, 0x10 | 0x08);
-        for (int i = 0; i < 16; ++i) {
-            float x, y;
-            stick_at(static_cast<float>(i) * kPi / 8, x, y);
-            freeze(f, 0x10, x, y);
+    set_up(f, true, paused);
+    f.paging = true;
+    f.mod_pages = {{}, {0, kAdded}, {}};
+    const Wheel w{f, paused};
+    w.open();
+    w.press(kR1Button);
+    CHECK(drawn(f) == Ids{kAdded});
+    CHECK_EQ(selected(f), 1);
+    w.press(kR1Button);
+    CHECK(drawn(f) == kOwnPage);
+    w.close();
+
+    Fake g;
+    set_up(g, true, paused);
+    g.paging = true;
+    g.mod_pages = {{}};
+    const Wheel v{g, paused};
+    v.open();
+    for (int i = 0; i < 4; ++i) {
+        v.tick(kR1Button);
+        for (int t = 0; t < 4; ++t) {
+            CHECK(drawn(g) == kOwnPage);
+            v.tick();
         }
     }
-    CHECK_EQ(page, 1u);
-    freeze(f, 0x10);
-    f.wr<std::int32_t>(kRecord + gcw::kRecordSelected, 2);
-    release(f);
-    CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), 0x11);
+    v.close();
+    CHECK_EQ(v.pending(), 0);
+}
+
+// With Expanded Quick Select: its pages, then the added weapon's, both ways round.
+void test_added_weapon_with_eqs(std::uint32_t count, bool paused, bool empty_first) {
+    Fake f;
+    set_up(f, true, paused);
+    f.paging = true;
+    f.mod_pages = {{kAdded}};
+    if (empty_first) f.mod_pages.insert(f.mod_pages.begin(), std::array<std::int32_t, 8>{});
+    FakeEqs eqs{count};
+    eqs.connect();
+    const Wheel w{f, paused};
+    w.open();
+    // Each page's place in the run: the game's own, EQS's others, the added weapon's.
+    bool turned = false;
+    const auto expect = [&](std::uint32_t place) {
+        const Ids ids = drawn(f);
+        CHECK(ids == (place == 0 ? kOwnPage : place == count ? Ids{kAdded} : Ids{0x10 + static_cast<int>(place)}));
+        char text[40];
+        std::snprintf(text, sizeof text, "L1   PAGE %u / %u   R1", place + 1, count + 1);
+        // Over the running game the pages are learned at the first turn.
+        if (paused || turned) CHECK(label(f, text));
+    };
+    std::uint32_t place = 0;
+    expect(place);
+    turned = true;
+    for (std::uint32_t i = 0; i < 2 * count + 3; ++i) {
+        w.press(kR1Button);
+        expect(place = (place + 1) % (count + 1));
+    }
+    for (std::uint32_t i = 0; i < 3 * count + 4; ++i) {
+        w.press(kL1Button);
+        expect(place = (place + count) % (count + 1));
+    }
+    while (place != count) {
+        w.press(kR1Button);
+        place = (place + 1) % (count + 1);
+    }
+    w.close();
+    CHECK_EQ(w.pending(), kAdded);
     gc::shim().game.eqs_page = {};
+}
+
+// R1 held as the quick select opens, and pressed again in the ticks the pages are being learned.
+void test_early_turn() {
+    Fake f;
+    set_up(f, true, true);
+    f.paging = true;
+    f.mod_pages = {{}, {kAdded}};
+    for (int i = 0; i < 20 && !f.open(); ++i) {
+        if (gc::shim().in_wheel_freeze()) freeze(f, 0x10 | kR1Button);
+        else play(f, 0x10 | kR1Button);
+    }
+    CHECK(f.open());
+    const Wheel w{f, true};
+    w.tick();
+    w.tick(kR1Button);
+    for (int i = 0; i < 10; ++i) w.tick();
+    CHECK(drawn(f) == Ids{kAdded});
+    w.close();
+    CHECK_EQ(w.pending(), kAdded);
 }
 
 // A page the layer cannot read is an empty one: nothing to pick, and the quick select still closes.
@@ -1150,7 +1267,7 @@ void test_unreadable_page() {
         stick_at(static_cast<float>(i) * kPi / 16, x, y);
         freeze(f, 0x10, x, y);
     }
-    release(f);
+    Wheel{f, true}.close();
     CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), 0);
 }
 
@@ -1991,9 +2108,16 @@ int main() {
     test_service_tables();
     test_eqs_controller_report();
     test_eqs_paused_page_commit();
-    test_added_weapon_pages(false);
-    test_added_weapon_pages(true);
-    test_added_weapon_with_eqs();
+    for (bool paused : {true, false}) {
+        test_added_weapon_pages(false, paused);
+        test_added_weapon_pages(true, paused);
+        test_added_empty_pages(paused);
+        for (std::uint32_t count : {1u, 2u, 3u}) {
+            test_added_weapon_with_eqs(count, paused, false);
+            test_added_weapon_with_eqs(count, paused, true);
+        }
+    }
+    test_early_turn();
     test_unreadable_page();
     test_paused_path();
     test_gate_conditions();

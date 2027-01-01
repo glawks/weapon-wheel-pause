@@ -365,9 +365,10 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
     // Discover EQS on demand: either mod may be loaded first.
     g.eqs_page = [](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
         if (!wheel_owner_ready()) return 0;
-        if (g_report_valid && (event == EQS_WHEEL_BEGIN || event == EQS_WHEEL_UPDATE))
-            held = eqs_report_buttons(held, g_report_high);
         return eqs_page_service->page(event, held, out);
+    };
+    g.report_buttons = [](std::uint32_t held) {
+        return g_report_valid ? eqs_report_buttons(held, g_report_high) : held;
     };
     g.eqs_label = [m, ntsc](int x, int y, unsigned fade, const char* label) {
         const auto lines = m->memory().read<std::int32_t>(m->relocate(ntsc ? 0x0013E504u : 0x0013E604u));

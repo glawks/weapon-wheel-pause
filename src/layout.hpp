@@ -57,6 +57,8 @@ constexpr std::uint32_t kPadHistory = 0x1E0u;
 constexpr std::uint32_t kPadStickX = 0x148u;
 constexpr std::uint32_t kPadStickY = 0x14Cu;
 constexpr std::uint32_t kTriangle = 0x10u;
+constexpr std::uint32_t kL1 = 0x04u;
+constexpr std::uint32_t kR1 = 0x08u;
 
 // --- Tables ---
 // item_defs: 0x4C a record; +0x38 icon (u16), +0x46 name (s16), +0x48 the gold name (s16).

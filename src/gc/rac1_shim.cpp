@@ -12,6 +12,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 namespace gcw = gc_weapon_wheel;
 using gc_weapon_wheel::gc::CopyScope;
@@ -139,6 +140,8 @@ bool Shim::pause() const { return gc_shim_options[3] != 0; }
 
 void Shim::reset() {
     eqs_end();
+    m_wheel_open = false;
+    m_added = {};
     m_copy_depth = 0;
     m_entered = false;
     m_refused.clear();
@@ -808,6 +811,9 @@ void Shim::update_play(const std::function<void()>& original) {
     before.pending = m.read<std::int32_t>(a.hero + kHeroPendingItem);
     before.swap_item = m.read<std::int32_t>(a.quick_swap_item);
     before.last_weapon = m.read<std::int32_t>(a.last_weapon);
+    if (!in_wheel_freeze()) {
+        turn_pages();
+    }
     original();
     explain_double_tap(before);
     // Clank's antenna glow where this tick's hero update set it (Shim::freeze_draw).
@@ -946,6 +952,8 @@ void Shim::freeze_update(const std::function<void()>& original) {
     ++m_freeze_ticks;
     if (m_radial) {
         radial_before();
+    } else {
+        turn_pages();
     }
     {
         CopyScope scope(*this);
@@ -991,10 +999,28 @@ void Shim::freeze_draw(const std::function<void()>& original) {
 // The provider returns native item IDs only. Use host-side copies of the eight
 // entries and assignment array, never change canonical game/save memory.
 namespace {
+class ScopedPage {
+    void* saved_entries = gc_shim_pages[0];
+    decltype(gc_shim_slot_items) saved_items = gc_shim_slot_items;
+    // An empty entry first: the copied snap reads entry -1 when it steps back from slot 0.
+    std::array<std::array<std::int32_t,7>,9> entries{};
+    std::array<std::int32_t,8> items;
+public:
+    ScopedPage(const std::array<std::array<std::int32_t,7>,8>& page, const std::array<std::int32_t,8>& ids)
+        : items(ids) {
+        std::copy(page.begin(), page.end(), entries.begin() + 1);
+        gc_shim_pages[0] = entries.data() + 1;
+        gc_shim_slot_items = items.data();
+    }
+    ~ScopedPage() { gc_shim_pages[0] = saved_entries; gc_shim_slot_items = saved_items; }
+    ScopedPage(const ScopedPage&) = delete;
+    ScopedPage& operator=(const ScopedPage&) = delete;
+};
 class ScopedEqsPage {
     void* saved_entries = nullptr;
     void* saved_items = nullptr;
-    std::array<std::array<std::int32_t,7>,8> entries{};
+    // An empty entry first, as in ScopedPage.
+    std::array<std::array<std::int32_t,7>,9> entries{};
     std::array<std::int32_t,8> items{};
     bool active = false;
 public:
@@ -1004,17 +1030,17 @@ public:
             game.memory.read<std::int32_t>(a.page) != 0 ||
             game.memory.read<std::int32_t>(a.slot_count) != 8) return;
         for (int id : page.native_ids) if (id < 0 || id > 39) return;
-        std::memcpy(entries.data(), gc_shim_pages[0], sizeof entries);
+        std::memcpy(entries.data() + 1, gc_shim_pages[0], gcw::gc::kPageBytes);
         for (std::size_t i = 0; i < items.size(); ++i) {
             const auto id = page.native_ids[i];
             items[i] = id;
-            entries[i][6] = id;
-            entries[i][0] = id == 0 ? 0 : game.memory.read<std::uint16_t>(
+            entries[i + 1][6] = id;
+            entries[i + 1][0] = id == 0 ? 0 : game.memory.read<std::uint16_t>(
                 a.item_defs + static_cast<std::uint32_t>(id) * gcw::kItemDefStride + gcw::kItemDefIcon);
         }
         saved_entries = gc_shim_pages[0];
         saved_items = gc_shim_slot_items;
-        gc_shim_pages[0] = entries.data();
+        gc_shim_pages[0] = entries.data() + 1;
         gc_shim_slot_items = items.data();
         active = true;
     }
@@ -1032,8 +1058,7 @@ void Shim::eqs_begin(std::uint32_t record) {
     if (!game.eqs_page) return;
     eqs_wheel_page_v2 page{};
     page.size = sizeof(page);
-    const auto held = game.memory.read<std::uint32_t>(m_level.at.pad + kPadHeldUnmasked);
-    if (game.eqs_page(EQS_WHEEL_BEGIN, held, &page)) {
+    if (game.eqs_page(EQS_WHEEL_BEGIN, wheel_buttons(), &page)) {
         m_eqs_active = true;
         m_eqs_record = record;
         log_once("eqs bridge", "Expanded Quick Select page provider connected");
@@ -1048,9 +1073,149 @@ void Shim::eqs_end() {
 bool Shim::eqs_snapshot(uint32_t event, std::uint32_t record, eqs_wheel_page_v2& page) {
     if (!m_eqs_active || m_eqs_record != record || !game.eqs_page) return false;
     page.size = sizeof(page);
+    auto held = wheel_buttons();
+    if (m_added.paged) held = (held & ~(kL1 | kR1)) | m_eqs_turn;
+    if (!game.eqs_page(event, held, &page) || page.page_count < 1 || page.page_count > 8 ||
+        page.page_index >= page.page_count) return false;
+    m_eqs_index = page.page_index;
+    m_eqs_count = page.page_count;
+    return true;
+}
+
+std::uint32_t Shim::wheel_buttons() const {
     const auto held = game.memory.read<std::uint32_t>(m_level.at.pad + kPadHeldUnmasked);
-    return game.eqs_page(event, held, &page) && page.page_count >= 1 &&
-           page.page_count <= 8 && page.page_index < page.page_count;
+    return game.report_buttons ? game.report_buttons(held) : held;
+}
+
+std::array<std::int32_t, 8> Shim::AddedPages::Page::items() const {
+    std::array<std::int32_t, 8> ids{};
+    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = entries[i][6];
+    return ids;
+}
+
+int Shim::AddedPages::Page::first() const {
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i][0] != 0 && entries[i][6] != 0) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// OpenRAC turns on the masked words' R1 press with Triangle held, so its turn is made, or kept from
+// it, in the pressed word. With the pause off the hero's update reads that word too: nothing is
+// pressed for it until the player turns a page.
+void Shim::turn_pages() {
+    const std::uint32_t buttons = wheel_buttons();
+    const std::uint32_t edges = buttons & ~m_last_buttons & (kL1 | kR1);
+    m_last_buttons = buttons;
+    AddedPages& p = m_added;
+    m_eqs_turn = 0;
+    p.stepped = false;
+    if (!m_wheel_open || (!p.paged && !in_wheel_freeze())) {
+        return;
+    }
+    const Memory& m = game.memory;
+    const std::uint32_t pad = m_level.at.pad;
+    if ((m.read<std::uint32_t>(pad + kPadHeld) & kTriangle) == 0) {
+        return;
+    }
+    const std::uint32_t pressed = m.read<std::uint32_t>(pad + kPadPressed) & ~kR1;
+    m.write<std::uint32_t>(pad + kPadPressed, pressed);
+    if (!p.paged) {
+        return;  // EQS's pages alone, or none: EQS reads the buttons itself
+    }
+    // L1 is EQS's: OpenRAC's paging alone has R1 only.
+    if (p.turn == 0 && (edges == kR1 || (edges == kL1 && m_eqs_active))) {
+        p.turn = edges == kR1 ? 1 : -1;
+    }
+    if (p.turn != 0 && !p.known) {
+        p.scanning = true;
+    }
+    if (p.known && p.turn != 0) {
+        make_turn(p.turn);
+        p.turn = 0;
+    }
+    if (p.scanning || p.at != p.want) {
+        p.stepped = true;
+        p.selected = m.read<std::int32_t>(m_wheel_record + kRecordSelected);
+        m.write<std::uint32_t>(pad + kPadPressed, pressed | kR1);
+    }
+}
+
+// One turn along EQS's pages (one, the game's own, without EQS), then `extra`, and round. While a
+// page of `extra` shows, EQS stays on its last.
+void Shim::make_turn(int turn) {
+    AddedPages& p = m_added;
+    const std::uint32_t index = m_eqs_active ? m_eqs_index : 0, count = m_eqs_active ? m_eqs_count : 1;
+    const int extras = static_cast<int>(p.extra.size());
+    const int before = p.position;
+    if (p.position >= 0) {
+        p.position += turn;
+        if (p.position >= extras) {
+            p.position = -1;
+            m_eqs_turn = kR1;
+        }
+    } else if (extras != 0 && turn > 0 && index + 1 == count) {
+        p.position = 0;
+    } else {
+        m_eqs_turn = turn > 0 ? kR1 : kL1;
+        if (extras != 0 && turn < 0 && index == 0) {
+            p.position = extras - 1;
+        }
+    }
+    p.want = p.position >= 0 ? p.extra[static_cast<std::size_t>(p.position)] : 0;
+    // As OpenRAC's turn does, a page of its starts on its first weapon; nothing is selected after it.
+    if (p.position != before) {
+        game.memory.write<std::int32_t>(m_wheel_record + kRecordSelected,
+                                        p.position >= 0 ? p.pages[static_cast<std::size_t>(p.want)].first() : -1);
+    }
+}
+
+void Shim::take_added_page(std::uint32_t record) {
+    const Memory& m = game.memory;
+    AddedPages& p = m_added;
+    const std::uint32_t table = m.read<std::uint32_t>(m_level.at.slot_tables);
+    if (!p.paged && !on_guest_stack(table)) {
+        return;
+    }
+    AddedPages::Page page;
+    std::memcpy(page.entries.data(), gc_shim_pages[0], sizeof page.entries);
+    if (!p.paged) {
+        p.paged = true;
+        p.pages.push_back(page);
+        p.scanning = in_wheel_freeze();
+        return;
+    }
+    if (p.stepped) {
+        p.stepped = false;
+        m.write<std::int32_t>(record + kRecordSelected, p.selected);
+        if (p.known) {
+            p.at = (p.at + 1) % static_cast<int>(p.pages.size());
+        } else if (page.items() == p.pages[0].items() || p.pages.size() == kPages) {
+            p.at = 0;
+            p.scanning = false;
+            p.known = true;
+            for (std::size_t i = 1; i < p.pages.size(); ++i) {
+                if (p.pages[i].first() >= 0) p.extra.push_back(static_cast<int>(i));
+            }
+            return;
+        } else {
+            p.pages.push_back(page);
+            ++p.at;
+            return;
+        }
+    }
+    p.pages[static_cast<std::size_t>(p.at)] = page;
+}
+
+void Shim::open_wheel(std::uint32_t record) {
+    m_added = {};
+    m_wheel_open = true;
+    m_wheel_record = record;
+    m_last_buttons = wheel_buttons();
+    m_eqs_turn = 0;
+    m_eqs_index = 0;
+    m_eqs_count = 1;
+    eqs_begin(record);
 }
 
 // rac1.hud.quick_select.init: Going Commando's menu_init_panel_layout (with weapon_menu_init_slots).
@@ -1068,12 +1233,12 @@ void Shim::selector_init(std::uint32_t record) {
     fill_weapon_table();
     if (in_wheel_freeze()) {
         m_record_opened = true;
-        eqs_begin(record);
+        open_wheel(record);
         log_once("record in freeze", "the paused quick select's HUD record opened");
         return;
     }
     if (!pause()) {
-        eqs_begin(record);
+        open_wheel(record);
         log_once("record hud", "the game's Triangle opened the quick select over the running game (\"Pause while open\" off)");
         return;
     }
@@ -1093,15 +1258,25 @@ void Shim::selector_update(std::uint32_t record) {
     }
     CopyScope scope(*this);
     rebuild_pages();
+    if (m_wheel_open && m_wheel_record == record) take_added_page(record);
     eqs_wheel_page_v2 page{};
-    if (!eqs_snapshot(EQS_WHEEL_UPDATE, record, page)) page = {};
+    if (!eqs_snapshot(EQS_WHEEL_UPDATE, record, page) || m_added.position >= 0) page = {};
+    m_eqs_turn = 0;
     {
+        std::optional<ScopedPage> added;
+        if (m_added.paged) {
+            const auto& shown = m_added.pages[static_cast<std::size_t>(m_added.want)];
+            added.emplace(shown.entries, shown.items());
+        }
         ScopedEqsPage projection(game, m_level.at, page);
         fill_weapon_table();
         weapon_wheel_update_select(m.at(record));
     }
     // Keep the page through the entire release/fade/commit lifecycle.
-    if (m_eqs_record == record && m.read<std::int32_t>(record + kRecordSlide) == -6) eqs_end();
+    if (m.read<std::int32_t>(record + kRecordSlide) == -6) {
+        if (m_eqs_record == record) eqs_end();
+        if (m_wheel_record == record) m_wheel_open = false;
+    }
 }
 
 // rac1.hud.quick_select.draw: Going Commando's weapon_wheel_draw.
@@ -1115,10 +1290,18 @@ int Shim::selector_draw(std::uint32_t record) {
     rebuild_pages();
     eqs_wheel_page_v2 page{};
     const bool supplied = eqs_snapshot(EQS_WHEEL_DRAW, record, page);
-    if (!supplied) page = {};
+    const bool on_added = m_added.position >= 0;
+    if (!supplied || on_added) page = {};
+    std::optional<ScopedPage> added;
+    if (m_added.paged) {
+        const auto& shown = m_added.pages[static_cast<std::size_t>(m_added.want)];
+        added.emplace(shown.entries, shown.items());
+    }
     ScopedEqsPage projection(game, m_level.at, page);
     fill_weapon_table();
     const int result = weapon_wheel_draw(reinterpret_cast<char*>(m.at(record)));
+    const auto label_index = on_added ? m_eqs_count + static_cast<unsigned>(m_added.position) : page.page_index;
+    const auto label_count = m_eqs_count + static_cast<unsigned>(m_added.extra.size());
     if (supplied && (page.page_index == 0 || projection.applied()) &&
         game.font_print_center && game.hud_screen_position) {
         const auto& a = m_level.at;
@@ -1141,11 +1324,11 @@ int Shim::selector_draw(std::uint32_t record) {
             x += (rw - width) / 2 + cx;
             y += (rh - height) / 2 + cy + static_cast<int>(std::ceil(radius)) + 27;
             char label[40];
-            if (page.page_count > 1)
+            if (label_count > 1)
                 std::snprintf(label, sizeof label, "L1   PAGE %u / %u   R1",
-                              page.page_index + 1, page.page_count);
+                              label_index + 1, label_count);
             else
-                std::snprintf(label, sizeof label, "PAGE %u / %u", page.page_index + 1, page.page_count);
+                std::snprintf(label, sizeof label, "PAGE %u / %u", label_index + 1, label_count);
             overlay_published = game.eqs_label && game.eqs_label(x, y, fade, label);
             if (!overlay_published)
                 game.font_print_center(x, y, (fade * 16u << 24) | 0x00f0f0f0u, label, -1);

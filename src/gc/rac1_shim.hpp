@@ -28,6 +28,7 @@
 // Nothing here includes the SDK: mod.cpp fills Game from it, and the tests from a fake.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -94,6 +95,9 @@ constexpr std::uint32_t kPageBytes = 8 * 28;
 constexpr std::uint32_t kGameRamEnd = 0x02000000u;
 constexpr std::uint32_t kGuestStackBottom = 0xE0000000u;
 constexpr std::uint32_t kGuestStackTop = 0xE0100000u;
+constexpr bool on_guest_stack(std::uint32_t address) {
+    return address >= kGuestStackBottom && address < kGuestStackTop;
+}
 constexpr bool page_readable(std::uint32_t page) {
     return (page != 0 && page <= kGameRamEnd - kPageBytes) ||
            (page >= kGuestStackBottom && page <= kGuestStackTop - kPageBytes);
@@ -170,6 +174,8 @@ struct Game {
 
     // Optional EQS provider, absent in standalone play and fake game tests.
     std::function<int(uint32_t, uint32_t, eqs_wheel_page_v2*)> eqs_page;
+    // The held buttons with L1, R1 and Triangle as the game's pad report has them (optional).
+    std::function<std::uint32_t(std::uint32_t)> report_buttons;
     // Optional local overlay. Never calls into EQS to render; false requests native fallback.
     std::function<bool(int, int, unsigned, const char*)> eqs_label;
     std::function<void()> eqs_label_clear;
@@ -290,6 +296,43 @@ private:
     void radial_after();
     // Whether slot 3's record is Clank's radial, open.
     bool radial_open() const;
+    // The quick select's pages with a mod's added weapon. OpenRAC's paging wraps the quick select's
+    // hooks (mod_weapon_wheel.inc): the page shown is the only one the layer sees, and an R1 press
+    // before the hook turns it forward. EQS has pages of its own on the same button. The layer takes
+    // the buttons and shows one run of pages: EQS's (or the game's own one), then OpenRAC's that hold
+    // anything. It learns OpenRAC's by turning them once round, and shows its copies while it turns.
+    struct AddedPages {
+        struct Page {
+            std::array<std::array<std::int32_t, 7>, 8> entries{};
+            std::array<std::int32_t, 8> items() const;
+            int first() const;  // the first slot with an item, -1 for none
+        };
+        bool paged = false;      // OpenRAC's paging is on
+        bool scanning = false;   // turning OpenRAC's pages once round
+        bool known = false;      // that is done
+        bool stepped = false;    // OpenRAC was made to turn a page this tick
+        std::vector<Page> pages; // OpenRAC's, its first (the game's own) first
+        std::vector<int> extra;  // those after the first that hold anything
+        int at = 0;              // the page OpenRAC is on
+        int want = 0;            // the page to show, and to bring OpenRAC to
+        int position = -1;       // the place in `extra` shown, -1: EQS's page or the game's own
+        int turn = 0;            // a turn asked for and not yet made: -1 L1, 1 R1
+        std::int32_t selected = -1;  // the selection OpenRAC's turn would change
+    };
+    // Before the HUD's update, while the quick select is open: the buttons read, OpenRAC's turn.
+    void open_wheel(std::uint32_t record);
+    void turn_pages();
+    void make_turn(int turn);
+    // In the quick select's update: the page OpenRAC gave.
+    void take_added_page(std::uint32_t record);
+    // The pad's held buttons, with the configured bindings where the game's report has them.
+    std::uint32_t wheel_buttons() const;
+    AddedPages m_added;
+    bool m_wheel_open = false;
+    std::uint32_t m_wheel_record = 0;
+    std::uint32_t m_last_buttons = 0;
+    std::uint32_t m_eqs_turn = 0;  // the shoulder button to give EQS this tick
+    std::uint32_t m_eqs_index = 0, m_eqs_count = 1;
     void eqs_begin(std::uint32_t record);
     void eqs_end();
     bool eqs_snapshot(uint32_t event, std::uint32_t record, eqs_wheel_page_v2& page);
