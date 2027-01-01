@@ -276,6 +276,22 @@ Fn optional_function(openrac::Mod& mod, const char* name) {
     return mod.function<Fn>(name);
 }
 
+// OpenRAC's interface 1.43 adds guest_block, the fourth member past 1.42's last. The SDK released so
+// far is 1.42, so its place is spelled out here (the interface only grows at its end). Remove this
+// for Mod::guest_block when sdk.lock has 1.43.
+struct Api143 {
+    openrac_api v142;
+    void* other[4];  // play_card, text_table, ui_specials_item, moby_visual_register
+    openrac_gaddr (*guest_block)(openrac_mod* mod, const char* name, std::uint32_t size, std::uint32_t align);
+};
+static_assert(OPENRAC_MOD_API_MINOR == 42, "use Mod::guest_block with an SDK of 1.43 or newer");
+std::uint32_t guest_block(openrac::Mod& mod, std::uint32_t size) {
+    const openrac_api& api = mod.api();
+    if (api.api_minor < 43 || api.size < sizeof(Api143)) return 0;
+    const auto call = reinterpret_cast<const Api143&>(api).guest_block;
+    return call != nullptr ? call(mod.handle(), "weapon pictures", size, 64) : 0;
+}
+
 void connect_game(openrac::Mod& mod, bool ntsc) {
     gc::Game& g = layer().game;
     openrac::Mod* m = &mod;
@@ -365,9 +381,10 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
     // Discover EQS on demand: either mod may be loaded first.
     g.eqs_page = [](uint32_t event, uint32_t held, eqs_wheel_page_v2* out) -> int {
         if (!wheel_owner_ready()) return 0;
-        if (g_report_valid && (event == EQS_WHEEL_BEGIN || event == EQS_WHEEL_UPDATE))
-            held = eqs_report_buttons(held, g_report_high);
         return eqs_page_service->page(event, held, out);
+    };
+    g.report_buttons = [](std::uint32_t held) {
+        return g_report_valid ? eqs_report_buttons(held, g_report_high) : held;
     };
     g.eqs_label = [m, ntsc](int x, int y, unsigned fade, const char* label) {
         const auto lines = m->memory().read<std::int32_t>(m->relocate(ntsc ? 0x0013E504u : 0x0013E604u));
@@ -384,6 +401,7 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
         g_label.clear();
         clear_small_label();
     };
+    g.guest_block = [m](std::uint32_t size) { return guest_block(*m, size); };
     g.log = [m](const char* what) { m->warn(std::string("Weapon Wheel Pause: ") + what); };
     g.info = [m](const char* what) { m->info(std::string("Weapon Wheel Pause: ") + what); };
 }
@@ -478,4 +496,4 @@ void load(openrac::Mod& mod) {
 
 }  // namespace
 
-OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.4", load)
+OPENRAC_MOD_CPP("weapon-wheel-pause", "2.0.5", load)
