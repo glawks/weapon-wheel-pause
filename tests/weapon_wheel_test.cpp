@@ -1272,113 +1272,150 @@ void test_unreadable_page() {
 }
 
 // Giant Clank on the ring: a picture of his own in the HUD's tables, the Blaster's name. In a menu,
-// which the pause is, his mod takes the picture out again.
-void test_giant_clank(bool ntsc, bool paused, bool pictures) {
-    constexpr std::uint32_t kIcons = 0x001D0000, kFrames = 0x001D0100, kImages = 0x001D0200, kPalettes = 0x001D0300;
-    constexpr std::uint32_t kColours = 0x001D1000, kPixels = 0x001D2000;
-    Fake f;
-    set_up(f, ntsc, paused);
-    const std::uint32_t def = f.d.item_defs + 36 * gcw::kItemDefStride;
-    f.wr<std::uint16_t>(def + gcw::kItemDefIcon, 0xEA84);
-    f.wr<std::int16_t>(def + gcw::kItemDefName, 0x10F);
-    f.wr<std::uint32_t>(f.d.slot_items, 36);
-    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudIcons, kIcons);
-    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudFrames, kFrames);
-    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudImages, kImages);
-    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudPalettes, kPalettes);
-    f.wr<std::uint16_t>(kIcons, 0xE910);
-    f.wr<std::uint16_t>(kIcons + 8, 0xEA84);
-    f.wr<std::uint16_t>(kIcons + 10, 4);
-    f.wr<std::uint16_t>(kIcons + 12, 5);
-    f.wr<std::uint16_t>(kIcons + 16, 0xFFFF);
-    f.wr<std::uint16_t>(kFrames + 5 * 4, 2);
-    f.wr<std::uint16_t>(kFrames + 5 * 4 + 2, 3);
-    f.wr<std::uint32_t>(kPalettes + 2 * 8, kColours);
-    f.wr<std::uint32_t>(kImages + 3 * 8, kPixels);
-    f.wr<std::uint8_t>(kImages + 3 * 8 + 6, 2);
-    f.wr<std::uint8_t>(kImages + 3 * 8 + 7, 1);
-    for (std::uint32_t i = 0; i < 256; ++i) f.wr<std::uint32_t>(kColours + 4 * i, 0x40000000u | i);
-    f.wr<std::uint8_t>(kPixels, 8);       // the palette's entry 16
-    f.wr<std::uint8_t>(kPixels + 7, 16);  // the palette's entry 8
-    static bool s_gone;
-    static std::vector<gc::HudPicture> s_kept;
-    static std::vector<gc::ShownPicture> s_shown;
-    s_gone = false;
-    s_kept.clear();
-    s_shown.clear();
+// which the pause is, his mod takes the picture out again, and OpenRAC puts the item's own record
+// (a Devastator's) back unless the game wrote to it. `block`: the port has memory for a copy.
+constexpr std::uint32_t kHud = 0x001D0000, kClankColours = 0x001D1000, kClankPixels = 0x001D2000, kBlock = 0x001D4000;
+void clank_record(const Fake& f, bool his) {
+    const std::uint32_t def = f.d.item_defs + 36 * gcw::kItemDefStride, price = f.d.item_price + 36 * gcw::kPriceStride;
+    f.wr<std::uint16_t>(def + gcw::kItemDefIcon, his ? 0xEA84 : 0xE90A);
+    f.wr<std::int16_t>(def + gcw::kItemDefName, his ? 0x10F : 0x10A);
+    f.wr<std::uint16_t>(price + gcw::kPriceUsesAmmo, 1);
+    f.wr<std::uint16_t>(price + gcw::kPriceMaxAmmo, his ? 5 : 20);
+}
+void clank_picture(const Fake& f, bool there) { f.wr<std::uint16_t>(kHud + 8, there ? 0xEA84 : 0xFFFF); }
+void clank_tables(const Fake& f) {
+    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudIcons, kHud);
+    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudFrames, kHud + 0x100);
+    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudImages, kHud + 0x200);
+    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudPalettes, kHud + 0x300);
+    f.wr<std::uint16_t>(kHud, 0xE910);
+    f.wr<std::uint16_t>(kHud + 10, 4);
+    f.wr<std::uint16_t>(kHud + 12, 5);
+    f.wr<std::uint16_t>(kHud + 16, 0xFFFF);
+    f.wr<std::uint16_t>(kHud + 0x100 + 5 * 4, 2);
+    f.wr<std::uint16_t>(kHud + 0x100 + 5 * 4 + 2, 3);
+    f.wr<std::uint32_t>(kHud + 0x300 + 2 * 8, kClankColours);
+    f.wr<std::uint32_t>(kHud + 0x200 + 3 * 8, kClankPixels);
+    f.wr<std::uint8_t>(kHud + 0x200 + 3 * 8 + 6, 2);
+    f.wr<std::uint8_t>(kHud + 0x200 + 3 * 8 + 7, 1);
+    for (std::uint32_t i = 0; i < 256; ++i) f.wr<std::uint32_t>(kClankColours + 4 * i, 0x40000000u | i);
+    for (std::uint32_t i = 0; i < 8; ++i) f.wr<std::uint8_t>(kClankPixels + i, static_cast<std::uint8_t>(30 + i));
+}
+// The frames drawn, a frame of the copy's tables as -1 (its picture checked as the game reads it).
+void watch_clank(bool block) {
     gc::Game& g = gc::shim().game;
-    g.get_icon_frame = [](int icon, int variant) { return icon == 0xEA84 && s_gone ? 0 : icon * 8 + variant; };
-    if (pictures) {
-        g.keep_picture = [](const gc::HudPicture& p) { s_kept.push_back(p); return true; };
-        g.show_pictures = [](const std::vector<gc::ShownPicture>& p) { s_shown = p; };
-    }
-    const Wheel w{f, paused};
-    w.open();
-    const bool kept = paused && pictures;
-    CHECK_EQ(s_kept.size(), kept ? 1u : 0u);
-    if (kept && s_kept.size() == 1) {
-        const gc::HudPicture& p = s_kept[0];
-        CHECK_EQ(p.icon, 0xEA84);
-        CHECK(p.width == 4 && p.height == 2 && p.rgba.size() == 32);
-        CHECK(p.rgba[0] == 16 && p.rgba[3] == 128 && p.rgba[28] == 8);
-    }
-    const auto draw = [&] {
-        f.frames_drawn.clear();
-        f.texts.clear();
-        f.selector_draw();
+    g.get_icon_frame = [](int icon, int variant) {
+        return icon == 0xEA84 && g_fake->rd<std::uint16_t>(kHud + 8) != 0xEA84 ? 0 : icon * 8 + variant;
     };
-    const auto drew = [&](int frame) { return std::count(f.frames_drawn.begin(), f.frames_drawn.end(), frame) != 0; };
-    // The picture still there: the game draws it.
-    draw();
-    CHECK(s_shown.empty());
-    CHECK(drew(0xEA84 * 8));
-    // Gone: the kept one in its place, never the stand-in. Without a kept one, as before.
-    s_gone = true;
-    draw();
-    CHECK_EQ(s_shown.size(), kept ? 1u : 0u);
-    CHECK_EQ(drew(0), !kept);
-    CHECK_EQ(f.frames_drawn.size(), kept ? 6u : 7u);
-    if (kept && s_shown.size() == 1) {
-        CHECK_EQ(s_shown[0].icon, 0xEA84);
-        CHECK_EQ(s_shown[0].x, 256);
-        CHECK_EQ(s_shown[0].y, 224 - 70);
-        CHECK(s_shown[0].alpha > 0 && s_shown[0].alpha <= 128);
-    }
-    // His name in the pause, on two lines as the game splits one; in play OpenRAC gives it.
+    g.hud_frame = [](std::uint32_t, int frame, int, int, std::uint32_t, int) {
+        const Fake& f = *g_fake;
+        const std::uint32_t frames = f.rd<std::uint32_t>(f.d.hud_state + gcw::kHudFrames);
+        if (frames == kHud + 0x100) {
+            g_fake->frames_drawn.push_back(frame);
+            return;
+        }
+        CHECK_EQ(frame, 0);
+        CHECK_EQ(f.rd<std::uint32_t>(frames), 0u);
+        const std::uint32_t image = f.rd<std::uint32_t>(f.d.hud_state + gcw::kHudImages);
+        const std::uint32_t palette = f.rd<std::uint32_t>(f.d.hud_state + gcw::kHudPalettes);
+        CHECK(f.rd<std::uint16_t>(image + 4) == 0 && f.rd<std::uint16_t>(palette + 4) == 0);
+        CHECK(f.rd<std::uint8_t>(image + 6) == 2 && f.rd<std::uint8_t>(image + 7) == 1);
+        CHECK_EQ(f.rd<std::uint8_t>(f.rd<std::uint32_t>(image) + 7), 37);
+        CHECK_EQ(f.rd<std::uint32_t>(f.rd<std::uint32_t>(palette) + 4 * 255), 0x400000FFu);
+        // As GetFrameTex leaves them.
+        f.wr<std::uint16_t>(image + 4, 0x3400);
+        f.wr<std::uint16_t>(palette + 4, 0x3401);
+        g_fake->frames_drawn.push_back(-1);
+    };
+    if (block) g.guest_block = [](std::uint32_t size) { CHECK(size <= 0x3000); return kBlock; };
+}
+bool clank_named(Fake& f) {
     f.wr<std::int32_t>(kRecord + gcw::kRecordSelected, 0);
-    draw();
-    CHECK_EQ(f.texts.size(), paused ? 2u : 1u);
-    if (paused && f.texts.size() >= 2) {
-        CHECK(f.texts[f.texts.size() - 2].text == "Giant");
-        CHECK(f.texts.back().text == "Clank");
-    } else if (!f.texts.empty()) {
-        CHECK(f.texts.back().text == "Item10f");
+    f.frames_drawn.clear();
+    f.texts.clear();
+    f.selector_draw();
+    return f.texts.size() == 3 && f.texts[0].text == "4/5" && f.texts[1].text == "Giant" && f.texts[2].text == "Clank";
+}
+// The icon of slot 0, drawn first.
+int clank_drawn(const Fake& f) { return f.frames_drawn.size() == 7 ? f.frames_drawn[0] : -2; }
+
+void test_giant_clank(bool ntsc, bool paused, bool block) {
+    for (bool record_back : {true, false}) {
+        Fake f;
+        set_up(f, ntsc, paused);
+        clank_tables(f);
+        clank_record(f, true);
+        clank_picture(f, true);
+        f.wr<std::int32_t>(f.d.slot_items, 36);
+        f.wr<std::int32_t>(f.d.ammo + 4 * 36, 4);
+        watch_clank(block);
+        const Wheel w{f, paused};
+        play(f, 0);
+        for (int open = 0; open < 3; ++open) {
+            // Whatever is gone by the time the wheel draws, or not back by the next one.
+            if (paused) hold_until_freeze(f);
+            clank_record(f, !record_back);
+            clank_picture(f, false);
+            w.open();
+            CHECK(clank_named(f));
+            CHECK_EQ(clank_drawn(f), block ? -1 : 0);
+            CHECK_EQ(f.rd<std::uint32_t>(f.d.hud_state + gcw::kHudImages), kHud + 0x200);
+            CHECK_EQ(f.rd<std::uint32_t>(f.d.hud_state + gcw::kHudPalettes), kHud + 0x300);
+            // The picture back: the game draws it, whatever the record says.
+            clank_picture(f, true);
+            CHECK(clank_named(f));
+            CHECK_EQ(clank_drawn(f), 0xEA84 * 8);
+            clank_picture(f, false);
+            f.wr<std::int32_t>(kRecord + gcw::kRecordSelected, -1);
+            w.close();
+        }
+        CHECK(f.logged(block ? "drawn from the copy kept in play" : "no game memory for the copy"));
     }
-    // Back, as after the pause: the game's own again.
-    s_gone = false;
-    draw();
-    CHECK(s_shown.empty());
+}
+
+// The Devastator's own record first, before he is bought: his replaces it. And his picture, late.
+void test_giant_clank_late() {
+    Fake f;
+    set_up(f, true, true);
+    clank_tables(f);
+    clank_record(f, false);
+    clank_picture(f, false);
+    watch_clank(true);
+    play(f, 0);
+    clank_record(f, true);
+    f.wr<std::int32_t>(f.d.slot_items, 36);
+    f.wr<std::int32_t>(f.d.ammo + 4 * 36, 4);
+    play(f, 0);
+    clank_picture(f, true);
+    play(f, 0);
+    clank_picture(f, false);
+    Wheel{f, true}.open();
+    CHECK(clank_named(f));
+    CHECK_EQ(clank_drawn(f), -1);
 }
 
 // Tables that lead nowhere keep nothing.
 void test_unreadable_picture() {
-    for (int broken = 0; broken < 5; ++broken) {
-        constexpr std::uint32_t kAt = 0x001D0000;
+    for (int broken = 0; broken < 6; ++broken) {
         Fake f;
         set_up(f, true, true);
-        f.wr<std::uint16_t>(f.d.item_defs + 36 * gcw::kItemDefStride + gcw::kItemDefIcon, 0xEA84);
-        for (std::uint32_t t : {gcw::kHudIcons, gcw::kHudFrames, gcw::kHudImages, gcw::kHudPalettes})
-            f.wr<std::uint32_t>(f.d.hud_state + t, broken == 0 ? 0u : kAt + t * 0x10);
-        const std::uint32_t icons = kAt + gcw::kHudIcons * 0x10, images = kAt + gcw::kHudImages * 0x10;
-        f.wr<std::uint16_t>(icons, broken == 1 ? 0xFFFF : 0xEA84);
-        f.wr<std::uint16_t>(icons + 2, broken == 2 ? 0 : 1);
-        f.wr<std::uint32_t>(kAt + gcw::kHudPalettes * 0x10, kAt + 0x1000);
-        f.wr<std::uint32_t>(images, broken == 3 ? 0x80001000u : kAt + 0x2000);
-        f.wr<std::uint8_t>(images + 6, broken == 4 ? 200 : 2);
-        int kept = 0;
-        gc::shim().game.keep_picture = [&kept](const gc::HudPicture&) { ++kept; return true; };
+        clank_tables(f);
+        clank_record(f, true);
+        clank_picture(f, true);
+        f.wr<std::int32_t>(f.d.slot_items, 36);
+        f.wr<std::int32_t>(f.d.ammo + 4 * 36, 4);
+        watch_clank(true);
+        if (broken == 0) f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudIcons, 0);
+        if (broken == 1) f.wr<std::uint16_t>(kHud + 10, 0);
+        if (broken == 2) f.wr<std::uint32_t>(kHud + 0x200 + 3 * 8, 0x80001000u);
+        if (broken == 3) f.wr<std::uint8_t>(kHud + 0x200 + 3 * 8 + 6, 200);
+        if (broken == 4) f.wr<std::uint32_t>(kHud + 0x300 + 2 * 8, 0x01FFFFF0u);
+        if (broken == 5) f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudPalettes, 0xFFFFFFF0u);
         Wheel{f, true}.open();
-        CHECK_EQ(kept, 0);
+        clank_picture(f, false);
+        CHECK(clank_named(f));
+        CHECK_EQ(clank_drawn(f), 0);
+        CHECK(f.logged("no copy was made in play"));
     }
 }
 
@@ -2223,7 +2260,7 @@ int main() {
         test_added_weapon_pages(false, paused);
         test_added_weapon_pages(true, paused);
         test_added_empty_pages(paused);
-        for (bool ntsc : {false, true}) for (bool pictures : {true, false}) test_giant_clank(ntsc, paused, pictures);
+        for (bool ntsc : {false, true}) for (bool block : {true, false}) test_giant_clank(ntsc, paused, block);
         for (std::uint32_t count : {1u, 2u, 3u}) {
             test_added_weapon_with_eqs(count, paused, false);
             test_added_weapon_with_eqs(count, paused, true);
@@ -2231,6 +2268,7 @@ int main() {
     }
     test_early_turn();
     test_unreadable_page();
+    test_giant_clank_late();
     test_unreadable_picture();
     test_paused_path();
     test_gate_conditions();

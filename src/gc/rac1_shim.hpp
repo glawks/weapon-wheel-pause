@@ -122,17 +122,22 @@ constexpr std::uint32_t kModalPhase = 0x58;
 constexpr std::uint32_t kModalCameraActive = 0x7E;
 constexpr std::uint32_t kModalWorldDrawn = 0x88;
 
-// A HUD picture as the game's tables had it: RGBA, the top row first.
-struct HudPicture {
-    std::int32_t icon = 0;
-    int width = 0, height = 0;
-    std::vector<std::uint8_t> rgba;
+// A mod's weapon as play last had it (Shim::keep_mod_weapons): its icon, names and ammo, and its
+// picture as the HUD's tables hold one (8-bit pixels, a palette of 256 colours).
+struct ModWeapon {
+    std::int32_t item = 0;
+    std::uint16_t icon = 0;
+    std::int16_t name = 0, gold_name = 0;
+    std::uint16_t uses_ammo = 0, max_ammo = 0;
+    std::uint8_t width_log2 = 0, height_log2 = 0;
+    std::vector<std::uint8_t> pixels, palette;
+    const char* drawn = nullptr;  // what the ring last drew it from, for the log
 };
-// A kept picture on the ring: its middle on the screen, and the game's alpha (128: opaque).
-struct ShownPicture {
-    std::int32_t icon = 0;
-    int x = 0, y = 0, alpha = 0;
-};
+constexpr std::size_t kPaletteBytes = 1024;
+constexpr std::size_t kMostPixels = 64 * 64;
+// A weapon's part of the block in the game's memory its picture is drawn from: a frame (+0), a
+// palette's and an image's row (+8, +16), the palette (+64) and the pixels.
+constexpr std::uint32_t kPictureBlock = 64 + kPaletteBytes + kMostPixels;
 
 // What the layer calls in the game. mod.cpp fills it from the SDK (the game's functions by name,
 // its stack for pointers to locals); the tests from a fake. The math entries are optional: without
@@ -193,10 +198,8 @@ struct Game {
     // Optional local overlay. Never calls into EQS to render; false requests native fallback.
     std::function<bool(int, int, unsigned, const char*)> eqs_label;
     std::function<void()> eqs_label_clear;
-    // Optional: a copy of a mod's weapon picture to draw in the pause (false: it cannot), and the
-    // ones the ring shows now (none: take them off).
-    std::function<bool(const HudPicture&)> keep_picture;
-    std::function<void(const std::vector<ShownPicture>&)> show_pictures;
+    // Optional: the mod's block of that many bytes in the game's memory, kept across levels (0: none).
+    std::function<std::uint32_t(std::uint32_t)> guest_block;
 
     // The session log: a warning, and a line of information.
     std::function<void(const char*)> log;
@@ -272,8 +275,10 @@ public:
     void load_copies();
     void flush_copies();
     void fill_weapon_table();
-    void keep_mod_weapons();
-    bool read_picture(std::int32_t icon, HudPicture& out) const;
+    void keep_mod_weapons(bool refresh);
+    bool read_picture(ModWeapon& weapon) const;
+    bool draw_kept(const ModWeapon& weapon, std::uint32_t record, int x, int y, int alpha);
+    const ModWeapon* mod_weapon(std::int32_t item) const;
     void rebuild_pages();
     void begin_paused(int arg);
     void end_paused(const char* reason);
@@ -348,11 +353,7 @@ private:
     // The pad's held buttons, with the configured bindings where the game's report has them.
     std::uint32_t wheel_buttons() const;
     AddedPages m_added;
-    // The mods' weapons as the pause found them: the icons kept, whether Giant Clank is one, and
-    // the kept pictures this draw of the ring shows.
-    std::vector<std::int32_t> m_kept;
-    bool m_giant_clank = false;
-    std::vector<ShownPicture> m_shown;
+    std::array<ModWeapon, 2> m_mod_weapons{};  // kModWeapons
     bool m_wheel_open = false;
     std::uint32_t m_wheel_record = 0;
     std::uint32_t m_last_buttons = 0;

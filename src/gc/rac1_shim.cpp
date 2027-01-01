@@ -142,8 +142,6 @@ void Shim::reset() {
     eqs_end();
     m_wheel_open = false;
     m_added = {};
-    m_kept.clear();
-    m_giant_clank = false;
     m_copy_depth = 0;
     m_entered = false;
     m_refused.clear();
@@ -417,11 +415,15 @@ void Shim::fill_weapon_table() {
         r.write<std::int32_t>(0x00, 1);
         r.write<std::uint16_t>(0x3C, m.read<std::uint16_t>(def + kItemDefIcon));
         r.write<std::int16_t>(0x48, m.read<std::int16_t>(def + (gold ? kItemDefGoldName : kItemDefName)));
-        if (id == kGiantClankItem && m_giant_clank) {
-            r.write<std::int16_t>(0x48, kGiantClankName);
-        }
         r.write<std::uint16_t>(0x88, m.read<std::uint16_t>(price + kPriceUsesAmmo));
         r.write<std::uint16_t>(0x8E, m.read<std::uint16_t>(price + kPriceMaxAmmo));
+        if (const ModWeapon* kept = mod_weapon(id)) {
+            const bool clank = id == kGiantClankItem && kept->icon == kGiantClankIcon;
+            r.write<std::uint16_t>(0x3C, kept->icon);
+            r.write<std::int16_t>(0x48, clank ? kGiantClankName : gold ? kept->gold_name : kept->name);
+            r.write<std::uint16_t>(0x88, kept->uses_ammo);
+            r.write<std::uint16_t>(0x8E, kept->max_ammo);
+        }
     };
     for (std::uint32_t i = 0; i < 8; ++i) {
         fill(m.read<std::int32_t>(a.slot_items + 4 * i));
@@ -451,42 +453,65 @@ void Shim::rebuild_pages() {
     }
 }
 
-// A mod's weapon is whole only in play. In a menu, which the pause is to OpenRAC and to mods, the
-// mod may take its picture out of the HUD's tables (Giant Clank does) and OpenRAC stops giving the
-// weapon's own name, which leaves that of the stock weapon it borrows. So as the pause begins, still
-// in play, the layer keeps a copy of the picture, and notes Giant Clank, whose name it knows:
-// OpenRAC has no call for the name.
-void Shim::keep_mod_weapons() {
+// A mod's weapon is whole only in play. In a menu, which the pause is to OpenRAC and to mods, OpenRAC
+// puts the item's own record back (item 36's is a Devastator's) unless the game wrote to it since,
+// and gives the weapon's own name no longer; and the mod may take its picture out of the HUD's tables
+// (Giant Clank does). Any of it can also come back some ticks after play does. So the layer keeps
+// each as play last had it, and the wheel shows that. Giant Clank's name it knows: OpenRAC has no
+// call for it. `refresh`: read the picture again, not only when there is none yet.
+void Shim::keep_mod_weapons(bool refresh) {
     const Memory& m = game.memory;
-    m_kept.clear();
-    m_giant_clank = false;
-    for (const std::int32_t id : kModWeapons) {
-        const std::int32_t icon =
-            m.read<std::uint16_t>(m_level.at.item_defs + static_cast<std::uint32_t>(id) * kItemDefStride + kItemDefIcon);
-        m_giant_clank = m_giant_clank || (id == kGiantClankItem && icon == kGiantClankIcon);
-        HudPicture picture;
-        if (icon != 0 && game.keep_picture && read_picture(icon, picture) && game.keep_picture(picture)) {
-            m_kept.push_back(icon);
+    if (m_level_number < 0) {
+        return;
+    }
+    for (std::size_t i = 0; i < m_mod_weapons.size(); ++i) {
+        ModWeapon& w = m_mod_weapons[i];
+        const std::int32_t id = kModWeapons[i];
+        const std::uint32_t def = m_level.at.item_defs + static_cast<std::uint32_t>(id) * kItemDefStride;
+        const std::uint32_t price = m_level.at.item_price + static_cast<std::uint32_t>(id) * kPriceStride;
+        const std::uint16_t icon = m.read<std::uint16_t>(def + kItemDefIcon);
+        // Once Giant Clank is there, another icon is the item's own record, back for a while.
+        if (icon == 0 || (id == kGiantClankItem && w.icon == kGiantClankIcon && icon != kGiantClankIcon)) {
+            continue;
+        }
+        if (icon != w.icon) {
+            w = {};
+            w.item = id;
+            w.icon = icon;
+        }
+        w.name = m.read<std::int16_t>(def + kItemDefName);
+        w.gold_name = m.read<std::int16_t>(def + kItemDefGoldName);
+        w.uses_ammo = m.read<std::uint16_t>(price + kPriceUsesAmmo);
+        w.max_ammo = m.read<std::uint16_t>(price + kPriceMaxAmmo);
+        if (refresh || w.pixels.empty()) {
+            read_picture(w);
         }
     }
 }
 
-// The picture of an icon's first frame (GetIconFrame, GetFrameTex): 8-bit pixels, and a palette of
-// 256 RGBA colours in the GS's order (entries 8 to 15 and 16 to 23 of each 32 the other way round),
-// whose alpha is opaque at 128. Every address is checked: the tables may be a mod's.
-bool Shim::read_picture(std::int32_t icon, HudPicture& out) const {
+const ModWeapon* Shim::mod_weapon(std::int32_t item) const {
+    for (const ModWeapon& w : m_mod_weapons) {
+        if (w.icon != 0 && w.item == item) {
+            return &w;
+        }
+    }
+    return nullptr;
+}
+
+// The picture of the weapon's icon, its first frame (GetIconFrame), into the weapon; left as it was
+// when the tables do not have it. Every address is checked: the tables may be a mod's.
+bool Shim::read_picture(ModWeapon& weapon) const {
     const Memory& m = game.memory;
     const auto in_ram = [](std::uint32_t at, std::uint32_t bytes) {
-        return at != 0 && at < 0x02000000u && bytes <= 0x02000000u - at;
+        return at != 0 && at < kGameRamEnd && bytes <= kGameRamEnd - at;
     };
     const std::uint32_t hud = m_level.at.hud_state;
-    const std::uint32_t icons = m.read<std::uint32_t>(hud + kHudIcons);
-    std::uint32_t row = icons;
+    std::uint32_t row = m.read<std::uint32_t>(hud + kHudIcons);
     for (int i = 0;; ++i, row += 8) {
         if (i >= 1024 || !in_ram(row, 8) || m.read<std::uint16_t>(row) == 0xFFFF) {
             return false;
         }
-        if (m.read<std::uint16_t>(row) == icon) {
+        if (m.read<std::uint16_t>(row) == weapon.icon) {
             break;
         }
     }
@@ -501,21 +526,49 @@ bool Shim::read_picture(std::int32_t icon, HudPicture& out) const {
     }
     const std::uint32_t colours = m.read<std::uint32_t>(palette);
     const std::uint32_t pixels = m.read<std::uint32_t>(image);
-    const unsigned w = m.read<std::uint8_t>(image + 6), h = m.read<std::uint8_t>(image + 7);
-    if (w > 8 || h > 8 || !in_ram(colours, 1024) || !in_ram(pixels, 1u << (w + h))) {
+    const std::uint8_t w = m.read<std::uint8_t>(image + 6), h = m.read<std::uint8_t>(image + 7);
+    if (w > 12 || h > 12 || (std::size_t{1} << (w + h)) > kMostPixels || !in_ram(colours, kPaletteBytes) ||
+        !in_ram(pixels, 1u << (w + h))) {
         return false;
     }
-    out.icon = icon;
-    out.width = 1 << w;
-    out.height = 1 << h;
-    out.rgba.resize(std::size_t{4} << (w + h));
-    for (std::uint32_t i = 0; i < 1u << (w + h); ++i) {
-        const std::uint32_t p = m.read<std::uint8_t>(pixels + i);
-        const std::uint32_t at = colours + 4 * ((p & 0xE7u) | ((p & 8u) << 1) | ((p & 0x10u) >> 1));
-        for (std::uint32_t c = 0; c < 3; ++c) {
-            out.rgba[4 * i + c] = m.read<std::uint8_t>(at + c);
-        }
-        out.rgba[4 * i + 3] = static_cast<std::uint8_t>(std::min(255, m.read<std::uint8_t>(at + 3) * 2));
+    weapon.width_log2 = w;
+    weapon.height_log2 = h;
+    weapon.pixels.assign(m.at(pixels), m.at(pixels) + (std::size_t{1} << (w + h)));
+    weapon.palette.assign(m.at(colours), m.at(colours) + kPaletteBytes);
+    return true;
+}
+
+// The kept picture through the game's own hud_frame, so it is part of the ring like the other icons:
+// for the call the HUD's tables are the copy's, one row each. The game uploads the picture after the
+// call, from the block. Its places in GS memory (+4 of a row) are given out again each frame.
+bool Shim::draw_kept(const ModWeapon& weapon, std::uint32_t record, int x, int y, int alpha) {
+    if (weapon.pixels.empty() || !game.guest_block) {
+        return false;
+    }
+    const std::uint32_t block = game.guest_block(kPictureBlock * static_cast<std::uint32_t>(m_mod_weapons.size()));
+    if (block == 0) {
+        return false;
+    }
+    const Memory& m = game.memory;
+    const std::uint32_t at = block + kPictureBlock * static_cast<std::uint32_t>(&weapon - m_mod_weapons.data());
+    const std::uint32_t colours = at + 64, pixels = colours + static_cast<std::uint32_t>(kPaletteBytes);
+    std::memset(m.at(at), 0, 24);
+    m.write<std::uint32_t>(at + 8, colours);
+    m.write<std::uint32_t>(at + 16, pixels);
+    m.write<std::uint8_t>(at + 16 + 6, weapon.width_log2);
+    m.write<std::uint8_t>(at + 16 + 7, weapon.height_log2);
+    std::memcpy(m.at(colours), weapon.palette.data(), weapon.palette.size());
+    std::memcpy(m.at(pixels), weapon.pixels.data(), weapon.pixels.size());
+    const std::uint32_t hud = m_level.at.hud_state;
+    const std::uint32_t fields[3] = {hud + kHudFrames, hud + kHudPalettes, hud + kHudImages};
+    std::uint32_t saved[3];
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        saved[i] = m.read<std::uint32_t>(fields[i]);
+        m.write<std::uint32_t>(fields[i], at + 8 * i);
+    }
+    game.hud_frame(record, 0, x, y, 1, alpha);
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        m.write<std::uint32_t>(fields[i], saved[i]);
     }
     return true;
 }
@@ -534,7 +587,7 @@ void* Shim::resolve_handle(std::int32_t handle) const {
 // Commando's menu_set_mode does not pause the music for mode 7, Ratchet & Clank's mode_freeze_init
 // does: the music is unpaused after it.
 void Shim::begin_paused(int arg) {
-    keep_mod_weapons();
+    keep_mod_weapons(true);
     game.mode_freeze_init(kFreezeKind, 0, 0);
     menu_set_mode(kModalQuickSelect, arg);
     game.music_unpause();
@@ -816,7 +869,8 @@ void Shim::draw_ring(std::uint8_t* menu, int x, int y, int alpha) {
         const int icon_y = ry + cy + static_cast<int>(radius * math_sin(angle));
         const std::int32_t icon = entries.read<std::int32_t>(static_cast<std::uint32_t>(i) * 28);
         const std::int32_t item = entries.read<std::int32_t>(static_cast<std::uint32_t>(i) * 28 + 0x18);
-        if (icon == 0) {
+        const ModWeapon* kept = mod_weapon(item);
+        if (icon == 0 && kept == nullptr) {
             continue;
         }
         if (selected == i) {
@@ -831,14 +885,29 @@ void Shim::draw_ring(std::uint8_t* menu, int x, int y, int alpha) {
         }
         const int icon_alpha = i != selected ? math_float_to_int(static_cast<float>(alpha) * unselected) : alpha;
         const bool gold = item > 0 && item < 256 && m.read<std::uint8_t>(a.gold + static_cast<std::uint32_t>(item)) != 0;
-        const int frame = game.get_icon_frame(icon, gold ? 4 : 0);
-        if (frame == 0 && std::find(m_kept.begin(), m_kept.end(), icon) != m_kept.end()) {
-            // Not in the HUD's tables now: frame 0 is the game's stand-in picture.
-            m_shown.push_back({icon, icon_x + rec.read<std::int16_t>(kRecordPictureX),
-                               icon_y + rec.read<std::int16_t>(kRecordPictureY), icon_alpha});
+        if (kept == nullptr) {
+            game.hud_frame(record, game.get_icon_frame(icon, gold ? 4 : 0), icon_x, icon_y, 1, icon_alpha);
             continue;
         }
-        game.hud_frame(record, frame, icon_x, icon_y, 1, icon_alpha);
+        const int frame = game.get_icon_frame(kept->icon, 0);
+        const char* from = "the game's tables";
+        if (frame != 0) {
+            game.hud_frame(record, frame, icon_x, icon_y, 1, icon_alpha);
+        } else if (draw_kept(*kept, record, icon_x, icon_y, icon_alpha)) {
+            from = "the copy kept in play";
+        } else {
+            from = kept->pixels.empty() ? "the game's stand-in: no copy was made in play"
+                                        : "the game's stand-in: no game memory for the copy (OpenRAC API 1.43)";
+            game.hud_frame(record, frame, icon_x, icon_y, 1, icon_alpha);
+        }
+        ModWeapon& weapon = m_mod_weapons[static_cast<std::size_t>(kept - m_mod_weapons.data())];
+        if (weapon.drawn != from) {
+            weapon.drawn = from;
+            char line[200];
+            std::snprintf(line, sizeof line, "item %d's icon 0x%X (the wheel's 0x%X) drawn from %s",
+                          static_cast<int>(item), static_cast<unsigned>(kept->icon), static_cast<unsigned>(icon), from);
+            if (game.info) game.info(line);
+        }
     }
 }
 
@@ -896,6 +965,7 @@ void Shim::update_play(const std::function<void()>& original) {
     if (!in_wheel_freeze()) {
         turn_pages();
     }
+    keep_mod_weapons(false);
     original();
     explain_double_tap(before);
     // Clank's antenna glow where this tick's hero update set it (Shim::freeze_draw).
@@ -1117,7 +1187,8 @@ public:
             const auto id = page.native_ids[i];
             items[i] = id;
             entries[i + 1][6] = id;
-            entries[i + 1][0] = id == 0 ? 0 : game.memory.read<std::uint16_t>(
+            const gcw::gc::ModWeapon* kept = shim().mod_weapon(id);
+            entries[i + 1][0] = id == 0 ? 0 : kept != nullptr ? kept->icon : game.memory.read<std::uint16_t>(
                 a.item_defs + static_cast<std::uint32_t>(id) * gcw::kItemDefStride + gcw::kItemDefIcon);
         }
         saved_entries = gc_shim_pages[0];
@@ -1381,9 +1452,7 @@ int Shim::selector_draw(std::uint32_t record) {
     }
     ScopedEqsPage projection(game, m_level.at, page);
     fill_weapon_table();
-    m_shown.clear();
     const int result = weapon_wheel_draw(reinterpret_cast<char*>(m.at(record)));
-    if (game.show_pictures) game.show_pictures(m_shown);
     const auto label_index = on_added ? m_eqs_count + static_cast<unsigned>(m_added.position) : page.page_index;
     const auto label_count = m_eqs_count + static_cast<unsigned>(m_added.extra.size());
     if (supplied && (page.page_index == 0 || projection.applied()) &&
