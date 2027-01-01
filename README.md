@@ -23,6 +23,10 @@ Ratchet & Clank:
 decompilation. The original MIT notice of Moritz Wallinger and glawks is kept in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## What's new in 2.0.5
+
+- Fixed a crash when picking a weapon with a mod that adds a weapon (such as Giant Clank) enabled.
+
 ## What's new in 2.0.4
 
 - With EQS's **Use in-game font for page label** on, the page label uses the game's small font instead of the large one, paused or not, so it follows HD GUI texture packs. The large font remains the fallback.
@@ -177,7 +181,7 @@ The build generates an Oxanium atlas from checksum-verified Google Fonts source 
 - The original Weapon Wheel Pause, its idea and its earlier versions (1.x): Moritz Wallinger and
   glawks.
 - The Going Commando quick select port (2.0.0): Henning Berge.
-- EQS compatibility, Oxanium overlay and paused keyboard/mouse improvements (2.0.1), in-game font page label (2.0.2), paused Gadgebot command wheel (2.0.3), small in-game font page label (2.0.4): glawks.
+- EQS compatibility, Oxanium overlay and paused keyboard/mouse improvements (2.0.1), in-game font page label (2.0.2), paused Gadgebot command wheel (2.0.3), small in-game font page label (2.0.4), added-weapon crash fix (2.0.5): glawks.
 - Oxanium: the Oxanium Project Authors, SIL Open Font License 1.1 (included with the package).
 
 - Going Commando's code: [rac2-decomp](https://github.com/OpenRAC/rac2-decomp) (Kryštof "Lynder063"
