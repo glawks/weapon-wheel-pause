@@ -430,13 +430,16 @@ void Shim::fill_weapon_table() {
 }
 
 // Going Commando's page table holds host pointers; Ratchet & Clank's (hud_selector_slot_tables)
-// points at an array of 32-bit game addresses, each a page of seven-word entries.
+// points at an array of 32-bit game addresses, each a page of seven-word entries. The copied code
+// reads the current page unchecked, so one that cannot be read is an empty page, never null.
 void Shim::rebuild_pages() {
+    // Nine entries: the copied snap reads entry -1 when it steps back from slot 0.
+    static std::int32_t empty[9][7];
     const Memory& m = game.memory;
     const std::uint32_t table = m.read<std::uint32_t>(m_level.at.slot_tables);
     for (std::size_t p = 0; p < kPages; ++p) {
         const std::uint32_t page = table != 0 ? m.read<std::uint32_t>(table + 4 * static_cast<std::uint32_t>(p)) : 0;
-        gc_shim_pages[p] = page != 0 && page < 0x02000000u ? m.at(page) : nullptr;
+        gc_shim_pages[p] = page_readable(page) ? static_cast<void*>(m.at(page)) : empty[1];
     }
 }
 

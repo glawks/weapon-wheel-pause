@@ -8,9 +8,19 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 #include "gc/rac1_shim.hpp"
 #include "layout.hpp"
@@ -62,9 +72,47 @@ struct Text {
     std::string text;
 };
 
+// Game memory as the port lays it out: the whole 32-bit address space reserved, and only the game's
+// RAM and the guest stack accessible, so that an address anywhere else stops the test.
+class GuestSpace {
+public:
+    GuestSpace() {
+#if defined(_WIN32)
+        m_base = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kSpace, MEM_RESERVE, PAGE_NOACCESS));
+        const bool ok = m_base != nullptr &&
+                        VirtualAlloc(m_base, kMemory, MEM_COMMIT, PAGE_READWRITE) != nullptr &&
+                        VirtualAlloc(m_base + gc::kGuestStackBottom, kStackBytes, MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+        void* at = mmap(nullptr, kSpace, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+        m_base = at == MAP_FAILED ? nullptr : static_cast<std::uint8_t*>(at);
+        const bool ok = m_base != nullptr && mprotect(m_base, kMemory, PROT_READ | PROT_WRITE) == 0 &&
+                        mprotect(m_base + gc::kGuestStackBottom, kStackBytes, PROT_READ | PROT_WRITE) == 0;
+#endif
+        if (!ok) {
+            std::fprintf(stderr, "could not reserve the fake game's memory\n");
+            std::abort();
+        }
+    }
+    ~GuestSpace() {
+#if defined(_WIN32)
+        VirtualFree(m_base, 0, MEM_RELEASE);
+#else
+        munmap(m_base, kSpace);
+#endif
+    }
+    GuestSpace(const GuestSpace&) = delete;
+    GuestSpace& operator=(const GuestSpace&) = delete;
+    std::uint8_t* data() const { return m_base; }
+
+private:
+    static constexpr std::size_t kSpace = std::size_t{1} << 32;
+    static constexpr std::size_t kStackBytes = gc::kGuestStackTop - gc::kGuestStackBottom;
+    std::uint8_t* m_base = nullptr;
+};
+
 // The fake game.
 struct Fake {
-    std::vector<std::uint8_t> ram = std::vector<std::uint8_t>(kMemory, 0);
+    GuestSpace ram;
     gcw::Disc d{};
     gc::Memory m{};
     int handle_next = 100;
@@ -178,6 +226,54 @@ struct Fake {
         }
         return 0;
     }
+    // OpenRAC's quick select pages for the weapons mods add (port/game/common/mod_weapon_wheel.inc):
+    // `added_weapon` is on a second page, R1 turns the page, and the page shown is a copy on the
+    // guest stack around the hook's update and draw.
+    std::int32_t added_weapon = 0;
+    int mod_page = 0;
+    void with_mod_page(const std::function<void()>& call) {
+        const std::uint32_t old_table = rd<std::uint32_t>(d.slot_tables);
+        const std::int32_t old_index = rd<std::int32_t>(d.page);
+        const std::uint32_t frame = gc::kGuestStackTop - 0x1000, slots = frame + 64;
+        std::memset(ram.data() + frame, 0, 64);
+        std::memcpy(ram.data() + slots, ram.data() + rd<std::uint32_t>(old_table), gc::kPageBytes);
+        for (std::uint32_t i = 0; mod_page != 0 && i < 8; ++i) {
+            wr<std::int32_t>(slots + i * 28, i == 0 ? 0xE900 + added_weapon : 0);
+            wr<std::int32_t>(slots + i * 28 + 0x18, i == 0 ? added_weapon : 0);
+        }
+        wr<std::uint32_t>(frame, slots);
+        wr<std::uint32_t>(d.slot_tables, frame);
+        wr<std::int32_t>(d.page, 0);
+        call();
+        wr<std::uint32_t>(d.slot_tables, old_table);
+        wr<std::int32_t>(d.page, old_index);
+    }
+    void selector_update() {
+        if (added_weapon == 0) {
+            gc::shim().selector_update(kRecord);
+            return;
+        }
+        const std::uint32_t pressed = rd<std::uint32_t>(d.pad + gcw::kPadPressed);
+        if ((rd<std::uint32_t>(d.pad + gcw::kPadHeld) & 0x10) != 0 && (pressed & 0x08) != 0) {
+            mod_page ^= 1;
+            wr<std::int32_t>(kRecord + gcw::kRecordSelected, 0);
+            wr<std::uint32_t>(d.pad + gcw::kPadPressed, pressed & ~0x08u);
+        }
+        with_mod_page([] { gc::shim().selector_update(kRecord); });
+    }
+    void selector_draw() {
+        if (added_weapon == 0) {
+            gc::shim().selector_draw(kRecord);
+            return;
+        }
+        std::int32_t saved[8];
+        std::memcpy(saved, ram.data() + d.slot_items, sizeof saved);
+        for (std::uint32_t i = 0; mod_page != 0 && i < 8; ++i) {
+            wr<std::int32_t>(d.slot_items + 4 * i, i == 0 ? added_weapon : 0);
+        }
+        with_mod_page([] { gc::shim().selector_draw(kRecord); });
+        std::memcpy(ram.data() + d.slot_items, saved, sizeof saved);
+    }
     bool open() const { return rd<std::uint32_t>(kRecord + 0x34) != 0; }
     bool radial() const {
         const gcw::RadialCallbacks cb = gcw::radial_callbacks(d.ntsc, level);
@@ -223,13 +319,14 @@ struct Fake {
             if (radial()) {
                 radial_init();
             } else {
+                mod_page = 0;
                 gc::shim().selector_init(kRecord);
             }
         }
         if (radial()) {
             radial_update();
         } else if (open()) {
-            gc::shim().selector_update(kRecord);
+            selector_update();
         }
         return 0;
     }
@@ -520,7 +617,7 @@ void set_up(Fake& f, bool ntsc, bool pause, std::uint32_t exe_shift = 0) {
         }
         // Clank's radial draws itself (draw_hud_radial_selector_panel).
         if (g_fake->open() && !g_fake->radial()) {
-            gc::shim().selector_draw(kRecord);
+            g_fake->selector_draw();
         }
     };
     g.play_click = [] { ++g_fake->clicks; };
@@ -943,6 +1040,118 @@ void test_eqs_paused_page_commit() {
     CHECK_EQ(f.rd<std::int32_t>(f.d.slot_items + 8), canonical);
     CHECK_EQ(ends, 1u);
     gc::shim().game.eqs_page = {};
+}
+
+// Lets go of Triangle and runs until the quick select has closed and equipped.
+void release(Fake& f) {
+    for (int i = 0; i < 20 && gc::shim().in_wheel_freeze(); ++i) freeze(f, 0);
+    for (int i = 0; i < 12; ++i) play(f, 0);
+    CHECK(!f.open());
+}
+
+// With a mod that adds a weapon, OpenRAC keeps the page shown on the guest stack.
+void test_added_weapon_pages(bool ntsc) {
+    constexpr std::int32_t kAdded = 0x1F;
+    float x, y;
+    stick_at(0.0f, x, y);
+    // The stick's pick on the first page is the one made without the added weapon.
+    std::int32_t picked[2];
+    for (int added = 0; added < 2; ++added) {
+        Fake f;
+        set_up(f, ntsc, true);
+        f.added_weapon = added != 0 ? kAdded : 0;
+        hold_until_freeze(f);
+        for (int i = 0; i < 12; ++i) freeze(f, 0x10);
+        for (int i = 0; i < 12; ++i) freeze(f, 0x10, x, y);
+        CHECK(selected(f) >= 0);
+        CHECK_EQ(f.frames_drawn.empty(), false);
+        release(f);
+        picked[added] = f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem);
+        CHECK(picked[added] != 0);
+    }
+    CHECK_EQ(picked[0], picked[1]);
+
+    // R1 turns to the added weapon's page, draws it and equips it.
+    Fake f;
+    set_up(f, ntsc, true);
+    f.added_weapon = kAdded;
+    hold_until_freeze(f);
+    for (int i = 0; i < 12; ++i) freeze(f, 0x10);
+    freeze(f, 0x10 | 0x08);
+    for (int i = 0; i < 12; ++i) freeze(f, 0x10);
+    CHECK_EQ(f.mod_page, 1);
+    f.texts.clear();
+    f.frames_drawn.clear();
+    f.selector_draw();
+    CHECK_EQ(f.frames_drawn.size(), 1u);
+    CHECK(!f.texts.empty() && f.texts.back().text == "Item11f");
+    release(f);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), kAdded);
+}
+
+// The same with Expanded Quick Select: R1 turns both mods' pages. EQS's own page covers OpenRAC's.
+void test_added_weapon_with_eqs() {
+    Fake f;
+    set_up(f, true, true);
+    f.added_weapon = 0x1F;
+    std::uint32_t page = 0, last = 0;
+    gc::shim().game.eqs_page = [&](std::uint32_t event, std::uint32_t held, eqs_wheel_page_v2* out) -> int {
+        if (event == EQS_WHEEL_END) return 1;
+        if (event == EQS_WHEEL_BEGIN) page = 0;
+        if (event == EQS_WHEEL_UPDATE) {
+            if ((held & ~last & 0x08) != 0) page = (page + 1) % 3;
+            last = held;
+        }
+        out->page_count = 3;
+        out->page_index = page;
+        out->native_ids[2] = 0x11;
+        return 1;
+    };
+    hold_until_freeze(f);
+    for (int i = 0; i < 12; ++i) freeze(f, 0x10);
+    freeze(f, 0x10 | 0x08);
+    freeze(f, 0x10);
+    CHECK_EQ(page, 1u);
+    CHECK_EQ(f.mod_page, 1);
+    freeze(f, 0x10 | 0x4000);
+    freeze(f, 0x10);
+    // Every turn of both, with the stick over the ring.
+    for (int turn = 0; turn < 6; ++turn) {
+        freeze(f, 0x10 | 0x08);
+        for (int i = 0; i < 16; ++i) {
+            float x, y;
+            stick_at(static_cast<float>(i) * kPi / 8, x, y);
+            freeze(f, 0x10, x, y);
+        }
+    }
+    CHECK_EQ(page, 1u);
+    freeze(f, 0x10);
+    f.wr<std::int32_t>(kRecord + gcw::kRecordSelected, 2);
+    release(f);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), 0x11);
+    gc::shim().game.eqs_page = {};
+}
+
+// A page the layer cannot read is an empty one: nothing to pick, and the quick select still closes.
+void test_unreadable_page() {
+    CHECK(!gc::page_readable(0));
+    CHECK(gc::page_readable(0x00100000u));
+    CHECK(!gc::page_readable(0x02000000u));
+    CHECK(!gc::page_readable(0xDFFFFFFFu));
+    CHECK(gc::page_readable(0xE0000000u));
+    CHECK(gc::page_readable(0xE0100000u - gc::kPageBytes));
+    CHECK(!gc::page_readable(0xE0100000u - gc::kPageBytes + 1));
+    Fake f;
+    set_up(f, true, true);
+    f.wr<std::uint32_t>(f.d.page + 12, 0x40000000u);
+    hold_until_freeze(f);
+    for (int i = 0; i < 32; ++i) {
+        float x, y;
+        stick_at(static_cast<float>(i) * kPi / 16, x, y);
+        freeze(f, 0x10, x, y);
+    }
+    release(f);
+    CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), 0);
 }
 
 void test_draw() {
@@ -1782,6 +1991,10 @@ int main() {
     test_service_tables();
     test_eqs_controller_report();
     test_eqs_paused_page_commit();
+    test_added_weapon_pages(false);
+    test_added_weapon_pages(true);
+    test_added_weapon_with_eqs();
+    test_unreadable_page();
     test_paused_path();
     test_gate_conditions();
     test_relocated_game_mode();

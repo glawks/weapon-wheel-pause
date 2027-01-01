@@ -85,6 +85,19 @@ constexpr std::size_t kWeaponRecord = 0xE0;
 constexpr std::size_t kWeapons = 64;
 constexpr std::size_t kModalBytes = 0x100;
 constexpr std::size_t kPages = 8;
+// A page: eight seven-word entries.
+constexpr std::uint32_t kPageBytes = 8 * 28;
+// Where a page can be: the game's 32 MB, or the port's guest stack (GUEST_STACK_BOTTOM to
+// GUEST_STACK_TOP, OpenRAC port/runtime/include/openrac/guest.h). With a mod that adds a weapon,
+// OpenRAC puts the page shown on that stack around each update and draw of the quick select
+// (port/game/common/mod_weapon_wheel.inc, ScopedWeaponWheelPage).
+constexpr std::uint32_t kGameRamEnd = 0x02000000u;
+constexpr std::uint32_t kGuestStackBottom = 0xE0000000u;
+constexpr std::uint32_t kGuestStackTop = 0xE0100000u;
+constexpr bool page_readable(std::uint32_t page) {
+    return (page != 0 && page <= kGameRamEnd - kPageBytes) ||
+           (page >= kGuestStackBottom && page <= kGuestStackTop - kPageBytes);
+}
 
 // Going Commando's hero, at its offsets (the copy's fields).
 constexpr std::uint32_t kGcHeroItem = 0x1248;
