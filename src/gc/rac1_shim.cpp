@@ -12,6 +12,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 namespace gcw = gc_weapon_wheel;
 using gc_weapon_wheel::gc::CopyScope;
@@ -139,6 +140,8 @@ bool Shim::pause() const { return gc_shim_options[3] != 0; }
 
 void Shim::reset() {
     eqs_end();
+    m_wheel_open = false;
+    m_added = {};
     m_copy_depth = 0;
     m_entered = false;
     m_refused.clear();
@@ -197,7 +200,7 @@ void Shim::connect(int level) {
          {&Disc::hero, &Disc::pad, &Disc::slot_items, &Disc::ammo, &Disc::gold, &Disc::usage_stats,
           &Disc::mode_freeze_info, &Disc::bolts,
           &Disc::quick_swap_item, &Disc::last_weapon, &Disc::level_index, &Disc::event_frames, &Disc::game_mode,
-          &Disc::frame_scale, &Disc::hud_chan_slots}) {
+          &Disc::frame_scale, &Disc::hud_chan_slots, &Disc::hud_state}) {
         l.at.*f = exe(d.*f);
     }
     if (level >= 0) {
@@ -414,6 +417,13 @@ void Shim::fill_weapon_table() {
         r.write<std::int16_t>(0x48, m.read<std::int16_t>(def + (gold ? kItemDefGoldName : kItemDefName)));
         r.write<std::uint16_t>(0x88, m.read<std::uint16_t>(price + kPriceUsesAmmo));
         r.write<std::uint16_t>(0x8E, m.read<std::uint16_t>(price + kPriceMaxAmmo));
+        if (const ModWeapon* kept = mod_weapon(id)) {
+            const bool clank = id == kGiantClankItem && kept->icon == kGiantClankIcon;
+            r.write<std::uint16_t>(0x3C, kept->icon);
+            r.write<std::int16_t>(0x48, clank ? kGiantClankName : gold ? kept->gold_name : kept->name);
+            r.write<std::uint16_t>(0x88, kept->uses_ammo);
+            r.write<std::uint16_t>(0x8E, kept->max_ammo);
+        }
     };
     for (std::uint32_t i = 0; i < 8; ++i) {
         fill(m.read<std::int32_t>(a.slot_items + 4 * i));
@@ -430,14 +440,137 @@ void Shim::fill_weapon_table() {
 }
 
 // Going Commando's page table holds host pointers; Ratchet & Clank's (hud_selector_slot_tables)
-// points at an array of 32-bit game addresses, each a page of seven-word entries.
+// points at an array of 32-bit game addresses, each a page of seven-word entries. The copied code
+// reads the current page unchecked, so one that cannot be read is an empty page, never null.
 void Shim::rebuild_pages() {
+    // Nine entries: the copied snap reads entry -1 when it steps back from slot 0.
+    static std::int32_t empty[9][7];
     const Memory& m = game.memory;
     const std::uint32_t table = m.read<std::uint32_t>(m_level.at.slot_tables);
     for (std::size_t p = 0; p < kPages; ++p) {
         const std::uint32_t page = table != 0 ? m.read<std::uint32_t>(table + 4 * static_cast<std::uint32_t>(p)) : 0;
-        gc_shim_pages[p] = page != 0 && page < 0x02000000u ? m.at(page) : nullptr;
+        gc_shim_pages[p] = page_readable(page) ? static_cast<void*>(m.at(page)) : empty[1];
     }
+}
+
+// A mod's weapon is whole only in play. In a menu, which the pause is to OpenRAC and to mods, OpenRAC
+// puts the item's own record back (item 36's is a Devastator's) unless the game wrote to it since,
+// and gives the weapon's own name no longer; and the mod may take its picture out of the HUD's tables
+// (Giant Clank does). Any of it can also come back some ticks after play does. So the layer keeps
+// each as play last had it, and the wheel shows that. Giant Clank's name it knows: OpenRAC has no
+// call for it. `refresh`: read the picture again, not only when there is none yet.
+void Shim::keep_mod_weapons(bool refresh) {
+    const Memory& m = game.memory;
+    if (m_level_number < 0) {
+        return;
+    }
+    for (std::size_t i = 0; i < m_mod_weapons.size(); ++i) {
+        ModWeapon& w = m_mod_weapons[i];
+        const std::int32_t id = kModWeapons[i];
+        const std::uint32_t def = m_level.at.item_defs + static_cast<std::uint32_t>(id) * kItemDefStride;
+        const std::uint32_t price = m_level.at.item_price + static_cast<std::uint32_t>(id) * kPriceStride;
+        const std::uint16_t icon = m.read<std::uint16_t>(def + kItemDefIcon);
+        // Once Giant Clank is there, another icon is the item's own record, back for a while.
+        if (icon == 0 || (id == kGiantClankItem && w.icon == kGiantClankIcon && icon != kGiantClankIcon)) {
+            continue;
+        }
+        if (icon != w.icon) {
+            w = {};
+            w.item = id;
+            w.icon = icon;
+        }
+        w.name = m.read<std::int16_t>(def + kItemDefName);
+        w.gold_name = m.read<std::int16_t>(def + kItemDefGoldName);
+        w.uses_ammo = m.read<std::uint16_t>(price + kPriceUsesAmmo);
+        w.max_ammo = m.read<std::uint16_t>(price + kPriceMaxAmmo);
+        if (refresh || w.pixels.empty()) {
+            read_picture(w);
+        }
+    }
+}
+
+const ModWeapon* Shim::mod_weapon(std::int32_t item) const {
+    for (const ModWeapon& w : m_mod_weapons) {
+        if (w.icon != 0 && w.item == item) {
+            return &w;
+        }
+    }
+    return nullptr;
+}
+
+// The picture of the weapon's icon, its first frame (GetIconFrame), into the weapon; left as it was
+// when the tables do not have it. Every address is checked: the tables may be a mod's.
+bool Shim::read_picture(ModWeapon& weapon) const {
+    const Memory& m = game.memory;
+    const auto in_ram = [](std::uint32_t at, std::uint32_t bytes) {
+        return at != 0 && at < kGameRamEnd && bytes <= kGameRamEnd - at;
+    };
+    const std::uint32_t hud = m_level.at.hud_state;
+    std::uint32_t row = m.read<std::uint32_t>(hud + kHudIcons);
+    for (int i = 0;; ++i, row += 8) {
+        if (i >= 1024 || !in_ram(row, 8) || m.read<std::uint16_t>(row) == 0xFFFF) {
+            return false;
+        }
+        if (m.read<std::uint16_t>(row) == weapon.icon) {
+            break;
+        }
+    }
+    const std::uint32_t frame = m.read<std::uint32_t>(hud + kHudFrames) + 4u * m.read<std::uint16_t>(row + 4);
+    if (m.read<std::uint16_t>(row + 2) == 0 || !in_ram(frame, 4)) {
+        return false;
+    }
+    const std::uint32_t palette = m.read<std::uint32_t>(hud + kHudPalettes) + 8u * m.read<std::uint16_t>(frame);
+    const std::uint32_t image = m.read<std::uint32_t>(hud + kHudImages) + 8u * m.read<std::uint16_t>(frame + 2);
+    if (!in_ram(palette, 8) || !in_ram(image, 8)) {
+        return false;
+    }
+    const std::uint32_t colours = m.read<std::uint32_t>(palette);
+    const std::uint32_t pixels = m.read<std::uint32_t>(image);
+    const std::uint8_t w = m.read<std::uint8_t>(image + 6), h = m.read<std::uint8_t>(image + 7);
+    if (w > 12 || h > 12 || (std::size_t{1} << (w + h)) > kMostPixels || !in_ram(colours, kPaletteBytes) ||
+        !in_ram(pixels, 1u << (w + h))) {
+        return false;
+    }
+    weapon.width_log2 = w;
+    weapon.height_log2 = h;
+    weapon.pixels.assign(m.at(pixels), m.at(pixels) + (std::size_t{1} << (w + h)));
+    weapon.palette.assign(m.at(colours), m.at(colours) + kPaletteBytes);
+    return true;
+}
+
+// The kept picture through the game's own hud_frame, so it is part of the ring like the other icons:
+// for the call the HUD's tables are the copy's, one row each. The game uploads the picture after the
+// call, from the block. Its places in GS memory (+4 of a row) are given out again each frame.
+bool Shim::draw_kept(const ModWeapon& weapon, std::uint32_t record, int x, int y, int alpha) {
+    if (weapon.pixels.empty() || !game.guest_block) {
+        return false;
+    }
+    const std::uint32_t block = game.guest_block(kPictureBlock * static_cast<std::uint32_t>(m_mod_weapons.size()));
+    if (block == 0) {
+        return false;
+    }
+    const Memory& m = game.memory;
+    const std::uint32_t at = block + kPictureBlock * static_cast<std::uint32_t>(&weapon - m_mod_weapons.data());
+    const std::uint32_t colours = at + 64, pixels = colours + static_cast<std::uint32_t>(kPaletteBytes);
+    std::memset(m.at(at), 0, 24);
+    m.write<std::uint32_t>(at + 8, colours);
+    m.write<std::uint32_t>(at + 16, pixels);
+    m.write<std::uint8_t>(at + 16 + 6, weapon.width_log2);
+    m.write<std::uint8_t>(at + 16 + 7, weapon.height_log2);
+    std::memcpy(m.at(colours), weapon.palette.data(), weapon.palette.size());
+    std::memcpy(m.at(pixels), weapon.pixels.data(), weapon.pixels.size());
+    const std::uint32_t hud = m_level.at.hud_state;
+    const std::uint32_t fields[3] = {hud + kHudFrames, hud + kHudPalettes, hud + kHudImages};
+    std::uint32_t saved[3];
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        saved[i] = m.read<std::uint32_t>(fields[i]);
+        m.write<std::uint32_t>(fields[i], at + 8 * i);
+    }
+    game.hud_frame(record, 0, x, y, 1, alpha);
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        m.write<std::uint32_t>(fields[i], saved[i]);
+    }
+    return true;
 }
 
 void* Shim::resolve_handle(std::int32_t handle) const {
@@ -454,6 +587,7 @@ void* Shim::resolve_handle(std::int32_t handle) const {
 // Commando's menu_set_mode does not pause the music for mode 7, Ratchet & Clank's mode_freeze_init
 // does: the music is unpaused after it.
 void Shim::begin_paused(int arg) {
+    keep_mod_weapons(true);
     game.mode_freeze_init(kFreezeKind, 0, 0);
     menu_set_mode(kModalQuickSelect, arg);
     game.music_unpause();
@@ -735,7 +869,8 @@ void Shim::draw_ring(std::uint8_t* menu, int x, int y, int alpha) {
         const int icon_y = ry + cy + static_cast<int>(radius * math_sin(angle));
         const std::int32_t icon = entries.read<std::int32_t>(static_cast<std::uint32_t>(i) * 28);
         const std::int32_t item = entries.read<std::int32_t>(static_cast<std::uint32_t>(i) * 28 + 0x18);
-        if (icon == 0) {
+        const ModWeapon* kept = mod_weapon(item);
+        if (icon == 0 && kept == nullptr) {
             continue;
         }
         if (selected == i) {
@@ -750,7 +885,29 @@ void Shim::draw_ring(std::uint8_t* menu, int x, int y, int alpha) {
         }
         const int icon_alpha = i != selected ? math_float_to_int(static_cast<float>(alpha) * unselected) : alpha;
         const bool gold = item > 0 && item < 256 && m.read<std::uint8_t>(a.gold + static_cast<std::uint32_t>(item)) != 0;
-        game.hud_frame(record, game.get_icon_frame(icon, gold ? 4 : 0), icon_x, icon_y, 1, icon_alpha);
+        if (kept == nullptr) {
+            game.hud_frame(record, game.get_icon_frame(icon, gold ? 4 : 0), icon_x, icon_y, 1, icon_alpha);
+            continue;
+        }
+        const int frame = game.get_icon_frame(kept->icon, 0);
+        const char* from = "the game's tables";
+        if (frame != 0) {
+            game.hud_frame(record, frame, icon_x, icon_y, 1, icon_alpha);
+        } else if (draw_kept(*kept, record, icon_x, icon_y, icon_alpha)) {
+            from = "the copy kept in play";
+        } else {
+            from = kept->pixels.empty() ? "the game's stand-in: no copy was made in play"
+                                        : "the game's stand-in: no game memory for the copy (OpenRAC API 1.43)";
+            game.hud_frame(record, frame, icon_x, icon_y, 1, icon_alpha);
+        }
+        ModWeapon& weapon = m_mod_weapons[static_cast<std::size_t>(kept - m_mod_weapons.data())];
+        if (weapon.drawn != from) {
+            weapon.drawn = from;
+            char line[200];
+            std::snprintf(line, sizeof line, "item %d's icon 0x%X (the wheel's 0x%X) drawn from %s",
+                          static_cast<int>(item), static_cast<unsigned>(kept->icon), static_cast<unsigned>(icon), from);
+            if (game.info) game.info(line);
+        }
     }
 }
 
@@ -805,6 +962,10 @@ void Shim::update_play(const std::function<void()>& original) {
     before.pending = m.read<std::int32_t>(a.hero + kHeroPendingItem);
     before.swap_item = m.read<std::int32_t>(a.quick_swap_item);
     before.last_weapon = m.read<std::int32_t>(a.last_weapon);
+    if (!in_wheel_freeze()) {
+        turn_pages();
+    }
+    keep_mod_weapons(false);
     original();
     explain_double_tap(before);
     // Clank's antenna glow where this tick's hero update set it (Shim::freeze_draw).
@@ -943,6 +1104,8 @@ void Shim::freeze_update(const std::function<void()>& original) {
     ++m_freeze_ticks;
     if (m_radial) {
         radial_before();
+    } else {
+        turn_pages();
     }
     {
         CopyScope scope(*this);
@@ -988,10 +1151,28 @@ void Shim::freeze_draw(const std::function<void()>& original) {
 // The provider returns native item IDs only. Use host-side copies of the eight
 // entries and assignment array, never change canonical game/save memory.
 namespace {
+class ScopedPage {
+    void* saved_entries = gc_shim_pages[0];
+    decltype(gc_shim_slot_items) saved_items = gc_shim_slot_items;
+    // An empty entry first: the copied snap reads entry -1 when it steps back from slot 0.
+    std::array<std::array<std::int32_t,7>,9> entries{};
+    std::array<std::int32_t,8> items;
+public:
+    ScopedPage(const std::array<std::array<std::int32_t,7>,8>& page, const std::array<std::int32_t,8>& ids)
+        : items(ids) {
+        std::copy(page.begin(), page.end(), entries.begin() + 1);
+        gc_shim_pages[0] = entries.data() + 1;
+        gc_shim_slot_items = items.data();
+    }
+    ~ScopedPage() { gc_shim_pages[0] = saved_entries; gc_shim_slot_items = saved_items; }
+    ScopedPage(const ScopedPage&) = delete;
+    ScopedPage& operator=(const ScopedPage&) = delete;
+};
 class ScopedEqsPage {
     void* saved_entries = nullptr;
     void* saved_items = nullptr;
-    std::array<std::array<std::int32_t,7>,8> entries{};
+    // An empty entry first, as in ScopedPage.
+    std::array<std::array<std::int32_t,7>,9> entries{};
     std::array<std::int32_t,8> items{};
     bool active = false;
 public:
@@ -1001,17 +1182,18 @@ public:
             game.memory.read<std::int32_t>(a.page) != 0 ||
             game.memory.read<std::int32_t>(a.slot_count) != 8) return;
         for (int id : page.native_ids) if (id < 0 || id > 39) return;
-        std::memcpy(entries.data(), gc_shim_pages[0], sizeof entries);
+        std::memcpy(entries.data() + 1, gc_shim_pages[0], gcw::gc::kPageBytes);
         for (std::size_t i = 0; i < items.size(); ++i) {
             const auto id = page.native_ids[i];
             items[i] = id;
-            entries[i][6] = id;
-            entries[i][0] = id == 0 ? 0 : game.memory.read<std::uint16_t>(
+            entries[i + 1][6] = id;
+            const gcw::gc::ModWeapon* kept = shim().mod_weapon(id);
+            entries[i + 1][0] = id == 0 ? 0 : kept != nullptr ? kept->icon : game.memory.read<std::uint16_t>(
                 a.item_defs + static_cast<std::uint32_t>(id) * gcw::kItemDefStride + gcw::kItemDefIcon);
         }
         saved_entries = gc_shim_pages[0];
         saved_items = gc_shim_slot_items;
-        gc_shim_pages[0] = entries.data();
+        gc_shim_pages[0] = entries.data() + 1;
         gc_shim_slot_items = items.data();
         active = true;
     }
@@ -1029,8 +1211,7 @@ void Shim::eqs_begin(std::uint32_t record) {
     if (!game.eqs_page) return;
     eqs_wheel_page_v2 page{};
     page.size = sizeof(page);
-    const auto held = game.memory.read<std::uint32_t>(m_level.at.pad + kPadHeldUnmasked);
-    if (game.eqs_page(EQS_WHEEL_BEGIN, held, &page)) {
+    if (game.eqs_page(EQS_WHEEL_BEGIN, wheel_buttons(), &page)) {
         m_eqs_active = true;
         m_eqs_record = record;
         log_once("eqs bridge", "Expanded Quick Select page provider connected");
@@ -1045,9 +1226,149 @@ void Shim::eqs_end() {
 bool Shim::eqs_snapshot(uint32_t event, std::uint32_t record, eqs_wheel_page_v2& page) {
     if (!m_eqs_active || m_eqs_record != record || !game.eqs_page) return false;
     page.size = sizeof(page);
+    auto held = wheel_buttons();
+    if (m_added.paged) held = (held & ~(kL1 | kR1)) | m_eqs_turn;
+    if (!game.eqs_page(event, held, &page) || page.page_count < 1 || page.page_count > 8 ||
+        page.page_index >= page.page_count) return false;
+    m_eqs_index = page.page_index;
+    m_eqs_count = page.page_count;
+    return true;
+}
+
+std::uint32_t Shim::wheel_buttons() const {
     const auto held = game.memory.read<std::uint32_t>(m_level.at.pad + kPadHeldUnmasked);
-    return game.eqs_page(event, held, &page) && page.page_count >= 1 &&
-           page.page_count <= 8 && page.page_index < page.page_count;
+    return game.report_buttons ? game.report_buttons(held) : held;
+}
+
+std::array<std::int32_t, 8> Shim::AddedPages::Page::items() const {
+    std::array<std::int32_t, 8> ids{};
+    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = entries[i][6];
+    return ids;
+}
+
+int Shim::AddedPages::Page::first() const {
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i][0] != 0 && entries[i][6] != 0) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+// OpenRAC turns on the masked words' R1 press with Triangle held, so its turn is made, or kept from
+// it, in the pressed word. With the pause off the hero's update reads that word too: nothing is
+// pressed for it until the player turns a page.
+void Shim::turn_pages() {
+    const std::uint32_t buttons = wheel_buttons();
+    const std::uint32_t edges = buttons & ~m_last_buttons & (kL1 | kR1);
+    m_last_buttons = buttons;
+    AddedPages& p = m_added;
+    m_eqs_turn = 0;
+    p.stepped = false;
+    if (!m_wheel_open || (!p.paged && !in_wheel_freeze())) {
+        return;
+    }
+    const Memory& m = game.memory;
+    const std::uint32_t pad = m_level.at.pad;
+    if ((m.read<std::uint32_t>(pad + kPadHeld) & kTriangle) == 0) {
+        return;
+    }
+    const std::uint32_t pressed = m.read<std::uint32_t>(pad + kPadPressed) & ~kR1;
+    m.write<std::uint32_t>(pad + kPadPressed, pressed);
+    if (!p.paged) {
+        return;  // EQS's pages alone, or none: EQS reads the buttons itself
+    }
+    // L1 is EQS's: OpenRAC's paging alone has R1 only.
+    if (p.turn == 0 && (edges == kR1 || (edges == kL1 && m_eqs_active))) {
+        p.turn = edges == kR1 ? 1 : -1;
+    }
+    if (p.turn != 0 && !p.known) {
+        p.scanning = true;
+    }
+    if (p.known && p.turn != 0) {
+        make_turn(p.turn);
+        p.turn = 0;
+    }
+    if (p.scanning || p.at != p.want) {
+        p.stepped = true;
+        p.selected = m.read<std::int32_t>(m_wheel_record + kRecordSelected);
+        m.write<std::uint32_t>(pad + kPadPressed, pressed | kR1);
+    }
+}
+
+// One turn along EQS's pages (one, the game's own, without EQS), then `extra`, and round. While a
+// page of `extra` shows, EQS stays on its last.
+void Shim::make_turn(int turn) {
+    AddedPages& p = m_added;
+    const std::uint32_t index = m_eqs_active ? m_eqs_index : 0, count = m_eqs_active ? m_eqs_count : 1;
+    const int extras = static_cast<int>(p.extra.size());
+    const int before = p.position;
+    if (p.position >= 0) {
+        p.position += turn;
+        if (p.position >= extras) {
+            p.position = -1;
+            m_eqs_turn = kR1;
+        }
+    } else if (extras != 0 && turn > 0 && index + 1 == count) {
+        p.position = 0;
+    } else {
+        m_eqs_turn = turn > 0 ? kR1 : kL1;
+        if (extras != 0 && turn < 0 && index == 0) {
+            p.position = extras - 1;
+        }
+    }
+    p.want = p.position >= 0 ? p.extra[static_cast<std::size_t>(p.position)] : 0;
+    // As OpenRAC's turn does, a page of its starts on its first weapon; nothing is selected after it.
+    if (p.position != before) {
+        game.memory.write<std::int32_t>(m_wheel_record + kRecordSelected,
+                                        p.position >= 0 ? p.pages[static_cast<std::size_t>(p.want)].first() : -1);
+    }
+}
+
+void Shim::take_added_page(std::uint32_t record) {
+    const Memory& m = game.memory;
+    AddedPages& p = m_added;
+    const std::uint32_t table = m.read<std::uint32_t>(m_level.at.slot_tables);
+    if (!p.paged && !on_guest_stack(table)) {
+        return;
+    }
+    AddedPages::Page page;
+    std::memcpy(page.entries.data(), gc_shim_pages[0], sizeof page.entries);
+    if (!p.paged) {
+        p.paged = true;
+        p.pages.push_back(page);
+        p.scanning = in_wheel_freeze();
+        return;
+    }
+    if (p.stepped) {
+        p.stepped = false;
+        m.write<std::int32_t>(record + kRecordSelected, p.selected);
+        if (p.known) {
+            p.at = (p.at + 1) % static_cast<int>(p.pages.size());
+        } else if (page.items() == p.pages[0].items() || p.pages.size() == kPages) {
+            p.at = 0;
+            p.scanning = false;
+            p.known = true;
+            for (std::size_t i = 1; i < p.pages.size(); ++i) {
+                if (p.pages[i].first() >= 0) p.extra.push_back(static_cast<int>(i));
+            }
+            return;
+        } else {
+            p.pages.push_back(page);
+            ++p.at;
+            return;
+        }
+    }
+    p.pages[static_cast<std::size_t>(p.at)] = page;
+}
+
+void Shim::open_wheel(std::uint32_t record) {
+    m_added = {};
+    m_wheel_open = true;
+    m_wheel_record = record;
+    m_last_buttons = wheel_buttons();
+    m_eqs_turn = 0;
+    m_eqs_index = 0;
+    m_eqs_count = 1;
+    eqs_begin(record);
 }
 
 // rac1.hud.quick_select.init: Going Commando's menu_init_panel_layout (with weapon_menu_init_slots).
@@ -1065,12 +1386,12 @@ void Shim::selector_init(std::uint32_t record) {
     fill_weapon_table();
     if (in_wheel_freeze()) {
         m_record_opened = true;
-        eqs_begin(record);
+        open_wheel(record);
         log_once("record in freeze", "the paused quick select's HUD record opened");
         return;
     }
     if (!pause()) {
-        eqs_begin(record);
+        open_wheel(record);
         log_once("record hud", "the game's Triangle opened the quick select over the running game (\"Pause while open\" off)");
         return;
     }
@@ -1090,15 +1411,25 @@ void Shim::selector_update(std::uint32_t record) {
     }
     CopyScope scope(*this);
     rebuild_pages();
+    if (m_wheel_open && m_wheel_record == record) take_added_page(record);
     eqs_wheel_page_v2 page{};
-    if (!eqs_snapshot(EQS_WHEEL_UPDATE, record, page)) page = {};
+    if (!eqs_snapshot(EQS_WHEEL_UPDATE, record, page) || m_added.position >= 0) page = {};
+    m_eqs_turn = 0;
     {
+        std::optional<ScopedPage> added;
+        if (m_added.paged) {
+            const auto& shown = m_added.pages[static_cast<std::size_t>(m_added.want)];
+            added.emplace(shown.entries, shown.items());
+        }
         ScopedEqsPage projection(game, m_level.at, page);
         fill_weapon_table();
         weapon_wheel_update_select(m.at(record));
     }
     // Keep the page through the entire release/fade/commit lifecycle.
-    if (m_eqs_record == record && m.read<std::int32_t>(record + kRecordSlide) == -6) eqs_end();
+    if (m.read<std::int32_t>(record + kRecordSlide) == -6) {
+        if (m_eqs_record == record) eqs_end();
+        if (m_wheel_record == record) m_wheel_open = false;
+    }
 }
 
 // rac1.hud.quick_select.draw: Going Commando's weapon_wheel_draw.
@@ -1112,10 +1443,18 @@ int Shim::selector_draw(std::uint32_t record) {
     rebuild_pages();
     eqs_wheel_page_v2 page{};
     const bool supplied = eqs_snapshot(EQS_WHEEL_DRAW, record, page);
-    if (!supplied) page = {};
+    const bool on_added = m_added.position >= 0;
+    if (!supplied || on_added) page = {};
+    std::optional<ScopedPage> added;
+    if (m_added.paged) {
+        const auto& shown = m_added.pages[static_cast<std::size_t>(m_added.want)];
+        added.emplace(shown.entries, shown.items());
+    }
     ScopedEqsPage projection(game, m_level.at, page);
     fill_weapon_table();
     const int result = weapon_wheel_draw(reinterpret_cast<char*>(m.at(record)));
+    const auto label_index = on_added ? m_eqs_count + static_cast<unsigned>(m_added.position) : page.page_index;
+    const auto label_count = m_eqs_count + static_cast<unsigned>(m_added.extra.size());
     if (supplied && (page.page_index == 0 || projection.applied()) &&
         game.font_print_center && game.hud_screen_position) {
         const auto& a = m_level.at;
@@ -1138,11 +1477,11 @@ int Shim::selector_draw(std::uint32_t record) {
             x += (rw - width) / 2 + cx;
             y += (rh - height) / 2 + cy + static_cast<int>(std::ceil(radius)) + 27;
             char label[40];
-            if (page.page_count > 1)
+            if (label_count > 1)
                 std::snprintf(label, sizeof label, "L1   PAGE %u / %u   R1",
-                              page.page_index + 1, page.page_count);
+                              label_index + 1, label_count);
             else
-                std::snprintf(label, sizeof label, "PAGE %u / %u", page.page_index + 1, page.page_count);
+                std::snprintf(label, sizeof label, "PAGE %u / %u", label_index + 1, label_count);
             overlay_published = game.eqs_label && game.eqs_label(x, y, fade, label);
             if (!overlay_published)
                 game.font_print_center(x, y, (fade * 16u << 24) | 0x00f0f0f0u, label, -1);
@@ -1325,6 +1664,10 @@ unsigned int gc_shim_strlen(const char* text) { return static_cast<unsigned int>
 
 // GetLocalizedString: Ratchet & Clank's msg_string (a game address of the text).
 char* gc_shim_GetLocalizedString(int id) {
+    if (id == gcw::gc::kGiantClankName) {
+        static char name[] = "Giant Clank";
+        return name;
+    }
     const std::uint32_t text = shim().game.msg_string(id);
     return text != 0 ? reinterpret_cast<char*>(host(text)) : nullptr;
 }
