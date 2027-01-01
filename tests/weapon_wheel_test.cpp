@@ -1271,6 +1271,117 @@ void test_unreadable_page() {
     CHECK_EQ(f.rd<std::int32_t>(f.d.hero + gcw::kHeroPendingItem), 0);
 }
 
+// Giant Clank on the ring: a picture of his own in the HUD's tables, the Blaster's name. In a menu,
+// which the pause is, his mod takes the picture out again.
+void test_giant_clank(bool ntsc, bool paused, bool pictures) {
+    constexpr std::uint32_t kIcons = 0x001D0000, kFrames = 0x001D0100, kImages = 0x001D0200, kPalettes = 0x001D0300;
+    constexpr std::uint32_t kColours = 0x001D1000, kPixels = 0x001D2000;
+    Fake f;
+    set_up(f, ntsc, paused);
+    const std::uint32_t def = f.d.item_defs + 36 * gcw::kItemDefStride;
+    f.wr<std::uint16_t>(def + gcw::kItemDefIcon, 0xEA84);
+    f.wr<std::int16_t>(def + gcw::kItemDefName, 0x10F);
+    f.wr<std::uint32_t>(f.d.slot_items, 36);
+    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudIcons, kIcons);
+    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudFrames, kFrames);
+    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudImages, kImages);
+    f.wr<std::uint32_t>(f.d.hud_state + gcw::kHudPalettes, kPalettes);
+    f.wr<std::uint16_t>(kIcons, 0xE910);
+    f.wr<std::uint16_t>(kIcons + 8, 0xEA84);
+    f.wr<std::uint16_t>(kIcons + 10, 4);
+    f.wr<std::uint16_t>(kIcons + 12, 5);
+    f.wr<std::uint16_t>(kIcons + 16, 0xFFFF);
+    f.wr<std::uint16_t>(kFrames + 5 * 4, 2);
+    f.wr<std::uint16_t>(kFrames + 5 * 4 + 2, 3);
+    f.wr<std::uint32_t>(kPalettes + 2 * 8, kColours);
+    f.wr<std::uint32_t>(kImages + 3 * 8, kPixels);
+    f.wr<std::uint8_t>(kImages + 3 * 8 + 6, 2);
+    f.wr<std::uint8_t>(kImages + 3 * 8 + 7, 1);
+    for (std::uint32_t i = 0; i < 256; ++i) f.wr<std::uint32_t>(kColours + 4 * i, 0x40000000u | i);
+    f.wr<std::uint8_t>(kPixels, 8);       // the palette's entry 16
+    f.wr<std::uint8_t>(kPixels + 7, 16);  // the palette's entry 8
+    static bool s_gone;
+    static std::vector<gc::HudPicture> s_kept;
+    static std::vector<gc::ShownPicture> s_shown;
+    s_gone = false;
+    s_kept.clear();
+    s_shown.clear();
+    gc::Game& g = gc::shim().game;
+    g.get_icon_frame = [](int icon, int variant) { return icon == 0xEA84 && s_gone ? 0 : icon * 8 + variant; };
+    if (pictures) {
+        g.keep_picture = [](const gc::HudPicture& p) { s_kept.push_back(p); return true; };
+        g.show_pictures = [](const std::vector<gc::ShownPicture>& p) { s_shown = p; };
+    }
+    const Wheel w{f, paused};
+    w.open();
+    const bool kept = paused && pictures;
+    CHECK_EQ(s_kept.size(), kept ? 1u : 0u);
+    if (kept && s_kept.size() == 1) {
+        const gc::HudPicture& p = s_kept[0];
+        CHECK_EQ(p.icon, 0xEA84);
+        CHECK(p.width == 4 && p.height == 2 && p.rgba.size() == 32);
+        CHECK(p.rgba[0] == 16 && p.rgba[3] == 128 && p.rgba[28] == 8);
+    }
+    const auto draw = [&] {
+        f.frames_drawn.clear();
+        f.texts.clear();
+        f.selector_draw();
+    };
+    const auto drew = [&](int frame) { return std::count(f.frames_drawn.begin(), f.frames_drawn.end(), frame) != 0; };
+    // The picture still there: the game draws it.
+    draw();
+    CHECK(s_shown.empty());
+    CHECK(drew(0xEA84 * 8));
+    // Gone: the kept one in its place, never the stand-in. Without a kept one, as before.
+    s_gone = true;
+    draw();
+    CHECK_EQ(s_shown.size(), kept ? 1u : 0u);
+    CHECK_EQ(drew(0), !kept);
+    CHECK_EQ(f.frames_drawn.size(), kept ? 6u : 7u);
+    if (kept && s_shown.size() == 1) {
+        CHECK_EQ(s_shown[0].icon, 0xEA84);
+        CHECK_EQ(s_shown[0].x, 256);
+        CHECK_EQ(s_shown[0].y, 224 - 70);
+        CHECK(s_shown[0].alpha > 0 && s_shown[0].alpha <= 128);
+    }
+    // His name in the pause, on two lines as the game splits one; in play OpenRAC gives it.
+    f.wr<std::int32_t>(kRecord + gcw::kRecordSelected, 0);
+    draw();
+    CHECK_EQ(f.texts.size(), paused ? 2u : 1u);
+    if (paused && f.texts.size() >= 2) {
+        CHECK(f.texts[f.texts.size() - 2].text == "Giant");
+        CHECK(f.texts.back().text == "Clank");
+    } else if (!f.texts.empty()) {
+        CHECK(f.texts.back().text == "Item10f");
+    }
+    // Back, as after the pause: the game's own again.
+    s_gone = false;
+    draw();
+    CHECK(s_shown.empty());
+}
+
+// Tables that lead nowhere keep nothing.
+void test_unreadable_picture() {
+    for (int broken = 0; broken < 5; ++broken) {
+        constexpr std::uint32_t kAt = 0x001D0000;
+        Fake f;
+        set_up(f, true, true);
+        f.wr<std::uint16_t>(f.d.item_defs + 36 * gcw::kItemDefStride + gcw::kItemDefIcon, 0xEA84);
+        for (std::uint32_t t : {gcw::kHudIcons, gcw::kHudFrames, gcw::kHudImages, gcw::kHudPalettes})
+            f.wr<std::uint32_t>(f.d.hud_state + t, broken == 0 ? 0u : kAt + t * 0x10);
+        const std::uint32_t icons = kAt + gcw::kHudIcons * 0x10, images = kAt + gcw::kHudImages * 0x10;
+        f.wr<std::uint16_t>(icons, broken == 1 ? 0xFFFF : 0xEA84);
+        f.wr<std::uint16_t>(icons + 2, broken == 2 ? 0 : 1);
+        f.wr<std::uint32_t>(kAt + gcw::kHudPalettes * 0x10, kAt + 0x1000);
+        f.wr<std::uint32_t>(images, broken == 3 ? 0x80001000u : kAt + 0x2000);
+        f.wr<std::uint8_t>(images + 6, broken == 4 ? 200 : 2);
+        int kept = 0;
+        gc::shim().game.keep_picture = [&kept](const gc::HudPicture&) { ++kept; return true; };
+        Wheel{f, true}.open();
+        CHECK_EQ(kept, 0);
+    }
+}
+
 void test_draw() {
     Fake f;
     set_up(f, true, false);
@@ -2112,6 +2223,7 @@ int main() {
         test_added_weapon_pages(false, paused);
         test_added_weapon_pages(true, paused);
         test_added_empty_pages(paused);
+        for (bool ntsc : {false, true}) for (bool pictures : {true, false}) test_giant_clank(ntsc, paused, pictures);
         for (std::uint32_t count : {1u, 2u, 3u}) {
             test_added_weapon_with_eqs(count, paused, false);
             test_added_weapon_with_eqs(count, paused, true);
@@ -2119,6 +2231,7 @@ int main() {
     }
     test_early_turn();
     test_unreadable_page();
+    test_unreadable_picture();
     test_paused_path();
     test_gate_conditions();
     test_relocated_game_mode();

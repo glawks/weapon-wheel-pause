@@ -27,6 +27,7 @@ decompilation. The original MIT notice of Moritz Wallinger and glawks is kept in
 
 - Fixed a crash when picking a weapon with a mod that adds a weapon (such as Giant Clank) enabled, and the empty wheel before it.
 - With such a mod, R1 goes through EQS's pages and then the added weapon's, and skips empty pages; L1 goes back when EQS is on. Before, one press turned both mods' pages.
+- Giant Clank keeps his own icon and name on the paused wheel, where he was a crossed-out chicken called "Blaster". The icon needs OpenRAC API 1.41 or newer.
 
 ## What's new in 2.0.4
 

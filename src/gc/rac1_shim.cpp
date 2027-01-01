@@ -142,6 +142,8 @@ void Shim::reset() {
     eqs_end();
     m_wheel_open = false;
     m_added = {};
+    m_kept.clear();
+    m_giant_clank = false;
     m_copy_depth = 0;
     m_entered = false;
     m_refused.clear();
@@ -200,7 +202,7 @@ void Shim::connect(int level) {
          {&Disc::hero, &Disc::pad, &Disc::slot_items, &Disc::ammo, &Disc::gold, &Disc::usage_stats,
           &Disc::mode_freeze_info, &Disc::bolts,
           &Disc::quick_swap_item, &Disc::last_weapon, &Disc::level_index, &Disc::event_frames, &Disc::game_mode,
-          &Disc::frame_scale, &Disc::hud_chan_slots}) {
+          &Disc::frame_scale, &Disc::hud_chan_slots, &Disc::hud_state}) {
         l.at.*f = exe(d.*f);
     }
     if (level >= 0) {
@@ -415,6 +417,9 @@ void Shim::fill_weapon_table() {
         r.write<std::int32_t>(0x00, 1);
         r.write<std::uint16_t>(0x3C, m.read<std::uint16_t>(def + kItemDefIcon));
         r.write<std::int16_t>(0x48, m.read<std::int16_t>(def + (gold ? kItemDefGoldName : kItemDefName)));
+        if (id == kGiantClankItem && m_giant_clank) {
+            r.write<std::int16_t>(0x48, kGiantClankName);
+        }
         r.write<std::uint16_t>(0x88, m.read<std::uint16_t>(price + kPriceUsesAmmo));
         r.write<std::uint16_t>(0x8E, m.read<std::uint16_t>(price + kPriceMaxAmmo));
     };
@@ -446,6 +451,75 @@ void Shim::rebuild_pages() {
     }
 }
 
+// A mod's weapon is whole only in play. In a menu, which the pause is to OpenRAC and to mods, the
+// mod may take its picture out of the HUD's tables (Giant Clank does) and OpenRAC stops giving the
+// weapon's own name, which leaves that of the stock weapon it borrows. So as the pause begins, still
+// in play, the layer keeps a copy of the picture, and notes Giant Clank, whose name it knows:
+// OpenRAC has no call for the name.
+void Shim::keep_mod_weapons() {
+    const Memory& m = game.memory;
+    m_kept.clear();
+    m_giant_clank = false;
+    for (const std::int32_t id : kModWeapons) {
+        const std::int32_t icon =
+            m.read<std::uint16_t>(m_level.at.item_defs + static_cast<std::uint32_t>(id) * kItemDefStride + kItemDefIcon);
+        m_giant_clank = m_giant_clank || (id == kGiantClankItem && icon == kGiantClankIcon);
+        HudPicture picture;
+        if (icon != 0 && game.keep_picture && read_picture(icon, picture) && game.keep_picture(picture)) {
+            m_kept.push_back(icon);
+        }
+    }
+}
+
+// The picture of an icon's first frame (GetIconFrame, GetFrameTex): 8-bit pixels, and a palette of
+// 256 RGBA colours in the GS's order (entries 8 to 15 and 16 to 23 of each 32 the other way round),
+// whose alpha is opaque at 128. Every address is checked: the tables may be a mod's.
+bool Shim::read_picture(std::int32_t icon, HudPicture& out) const {
+    const Memory& m = game.memory;
+    const auto in_ram = [](std::uint32_t at, std::uint32_t bytes) {
+        return at != 0 && at < 0x02000000u && bytes <= 0x02000000u - at;
+    };
+    const std::uint32_t hud = m_level.at.hud_state;
+    const std::uint32_t icons = m.read<std::uint32_t>(hud + kHudIcons);
+    std::uint32_t row = icons;
+    for (int i = 0;; ++i, row += 8) {
+        if (i >= 1024 || !in_ram(row, 8) || m.read<std::uint16_t>(row) == 0xFFFF) {
+            return false;
+        }
+        if (m.read<std::uint16_t>(row) == icon) {
+            break;
+        }
+    }
+    const std::uint32_t frame = m.read<std::uint32_t>(hud + kHudFrames) + 4u * m.read<std::uint16_t>(row + 4);
+    if (m.read<std::uint16_t>(row + 2) == 0 || !in_ram(frame, 4)) {
+        return false;
+    }
+    const std::uint32_t palette = m.read<std::uint32_t>(hud + kHudPalettes) + 8u * m.read<std::uint16_t>(frame);
+    const std::uint32_t image = m.read<std::uint32_t>(hud + kHudImages) + 8u * m.read<std::uint16_t>(frame + 2);
+    if (!in_ram(palette, 8) || !in_ram(image, 8)) {
+        return false;
+    }
+    const std::uint32_t colours = m.read<std::uint32_t>(palette);
+    const std::uint32_t pixels = m.read<std::uint32_t>(image);
+    const unsigned w = m.read<std::uint8_t>(image + 6), h = m.read<std::uint8_t>(image + 7);
+    if (w > 8 || h > 8 || !in_ram(colours, 1024) || !in_ram(pixels, 1u << (w + h))) {
+        return false;
+    }
+    out.icon = icon;
+    out.width = 1 << w;
+    out.height = 1 << h;
+    out.rgba.resize(std::size_t{4} << (w + h));
+    for (std::uint32_t i = 0; i < 1u << (w + h); ++i) {
+        const std::uint32_t p = m.read<std::uint8_t>(pixels + i);
+        const std::uint32_t at = colours + 4 * ((p & 0xE7u) | ((p & 8u) << 1) | ((p & 0x10u) >> 1));
+        for (std::uint32_t c = 0; c < 3; ++c) {
+            out.rgba[4 * i + c] = m.read<std::uint8_t>(at + c);
+        }
+        out.rgba[4 * i + 3] = static_cast<std::uint8_t>(std::min(255, m.read<std::uint8_t>(at + 3) * 2));
+    }
+    return true;
+}
+
 void* Shim::resolve_handle(std::int32_t handle) const {
     const std::uint32_t base = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(gc_shim_hero));
     const std::uint32_t offset = static_cast<std::uint32_t>(handle) - base;
@@ -460,6 +534,7 @@ void* Shim::resolve_handle(std::int32_t handle) const {
 // Commando's menu_set_mode does not pause the music for mode 7, Ratchet & Clank's mode_freeze_init
 // does: the music is unpaused after it.
 void Shim::begin_paused(int arg) {
+    keep_mod_weapons();
     game.mode_freeze_init(kFreezeKind, 0, 0);
     menu_set_mode(kModalQuickSelect, arg);
     game.music_unpause();
@@ -756,7 +831,14 @@ void Shim::draw_ring(std::uint8_t* menu, int x, int y, int alpha) {
         }
         const int icon_alpha = i != selected ? math_float_to_int(static_cast<float>(alpha) * unselected) : alpha;
         const bool gold = item > 0 && item < 256 && m.read<std::uint8_t>(a.gold + static_cast<std::uint32_t>(item)) != 0;
-        game.hud_frame(record, game.get_icon_frame(icon, gold ? 4 : 0), icon_x, icon_y, 1, icon_alpha);
+        const int frame = game.get_icon_frame(icon, gold ? 4 : 0);
+        if (frame == 0 && std::find(m_kept.begin(), m_kept.end(), icon) != m_kept.end()) {
+            // Not in the HUD's tables now: frame 0 is the game's stand-in picture.
+            m_shown.push_back({icon, icon_x + rec.read<std::int16_t>(kRecordPictureX),
+                               icon_y + rec.read<std::int16_t>(kRecordPictureY), icon_alpha});
+            continue;
+        }
+        game.hud_frame(record, frame, icon_x, icon_y, 1, icon_alpha);
     }
 }
 
@@ -1299,7 +1381,9 @@ int Shim::selector_draw(std::uint32_t record) {
     }
     ScopedEqsPage projection(game, m_level.at, page);
     fill_weapon_table();
+    m_shown.clear();
     const int result = weapon_wheel_draw(reinterpret_cast<char*>(m.at(record)));
+    if (game.show_pictures) game.show_pictures(m_shown);
     const auto label_index = on_added ? m_eqs_count + static_cast<unsigned>(m_added.position) : page.page_index;
     const auto label_count = m_eqs_count + static_cast<unsigned>(m_added.extra.size());
     if (supplied && (page.page_index == 0 || projection.applied()) &&
@@ -1511,6 +1595,10 @@ unsigned int gc_shim_strlen(const char* text) { return static_cast<unsigned int>
 
 // GetLocalizedString: Ratchet & Clank's msg_string (a game address of the text).
 char* gc_shim_GetLocalizedString(int id) {
+    if (id == gcw::gc::kGiantClankName) {
+        static char name[] = "Giant Clank";
+        return name;
+    }
     const std::uint32_t text = shim().game.msg_string(id);
     return text != 0 ? reinterpret_cast<char*>(host(text)) : nullptr;
 }

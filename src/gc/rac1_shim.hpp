@@ -72,6 +72,8 @@ constexpr std::int32_t kModeFreeze = 4;
 // Commando's (hud_set_slot_contents' 0x23).
 constexpr std::int32_t kSelectorKey = 3;
 constexpr std::int32_t kGcSelectorKey = 0x23;
+// The weapon table's name id for Giant Clank, not a message of the game's (GetLocalizedString).
+constexpr std::int16_t kGiantClankName = -0x7C24;
 // The HUD-open request's countdown start in Going Commando's data (ref_L00_002FC058_01: 4 frames in
 // every USA v2.00 level program, 0x001A9374 in level 0's), and the setting's longer choices.
 constexpr int kGcOpenDelay = 4;
@@ -119,6 +121,18 @@ constexpr std::uint32_t kModalMode = 0x40;
 constexpr std::uint32_t kModalPhase = 0x58;
 constexpr std::uint32_t kModalCameraActive = 0x7E;
 constexpr std::uint32_t kModalWorldDrawn = 0x88;
+
+// A HUD picture as the game's tables had it: RGBA, the top row first.
+struct HudPicture {
+    std::int32_t icon = 0;
+    int width = 0, height = 0;
+    std::vector<std::uint8_t> rgba;
+};
+// A kept picture on the ring: its middle on the screen, and the game's alpha (128: opaque).
+struct ShownPicture {
+    std::int32_t icon = 0;
+    int x = 0, y = 0, alpha = 0;
+};
 
 // What the layer calls in the game. mod.cpp fills it from the SDK (the game's functions by name,
 // its stack for pointers to locals); the tests from a fake. The math entries are optional: without
@@ -179,6 +193,10 @@ struct Game {
     // Optional local overlay. Never calls into EQS to render; false requests native fallback.
     std::function<bool(int, int, unsigned, const char*)> eqs_label;
     std::function<void()> eqs_label_clear;
+    // Optional: a copy of a mod's weapon picture to draw in the pause (false: it cannot), and the
+    // ones the ring shows now (none: take them off).
+    std::function<bool(const HudPicture&)> keep_picture;
+    std::function<void(const std::vector<ShownPicture>&)> show_pictures;
 
     // The session log: a warning, and a line of information.
     std::function<void(const char*)> log;
@@ -254,6 +272,8 @@ public:
     void load_copies();
     void flush_copies();
     void fill_weapon_table();
+    void keep_mod_weapons();
+    bool read_picture(std::int32_t icon, HudPicture& out) const;
     void rebuild_pages();
     void begin_paused(int arg);
     void end_paused(const char* reason);
@@ -328,6 +348,11 @@ private:
     // The pad's held buttons, with the configured bindings where the game's report has them.
     std::uint32_t wheel_buttons() const;
     AddedPages m_added;
+    // The mods' weapons as the pause found them: the icons kept, whether Giant Clank is one, and
+    // the kept pictures this draw of the ring shows.
+    std::vector<std::int32_t> m_kept;
+    bool m_giant_clank = false;
+    std::vector<ShownPicture> m_shown;
     bool m_wheel_open = false;
     std::uint32_t m_wheel_record = 0;
     std::uint32_t m_last_buttons = 0;

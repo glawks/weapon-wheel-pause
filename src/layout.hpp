@@ -93,6 +93,23 @@ constexpr std::uint32_t kRecordSelected = 0x74u;
 // HUD sprite ids: the quick select's panel quarter and its selection marker.
 constexpr int kPanelSprite = 0xE934;
 constexpr int kMarkerSprite = 0xE99C;
+// hud_state: the addresses of its tables. An icon (id, frame count, first frame: u16 each, 8 bytes;
+// id 0xFFFF ends them), a frame (its palette's and its image's row, s16 each), and a palette or an
+// image (address, u32, the top bit set while it is not loaded; +6 and +7 the image's width and
+// height as powers of two, u8).
+constexpr std::uint32_t kHudIcons = 0x1Cu;
+constexpr std::uint32_t kHudFrames = 0x20u;
+constexpr std::uint32_t kHudImages = 0x24u;
+constexpr std::uint32_t kHudPalettes = 0x28u;
+// The record's offsets for its picture (s16 each), which hud_frame adds.
+constexpr std::uint32_t kRecordPictureX = 0x48u;
+constexpr std::uint32_t kRecordPictureY = 0x4Au;
+
+// The items a mod can register a weapon as (OpenRAC's rac1_weapon_register).
+inline constexpr std::int32_t kModWeapons[2] = {1, 36};
+// Giant Clank's (the mod giant-clank): its item and icon.
+constexpr std::int32_t kGiantClankItem = 36;
+constexpr std::int32_t kGiantClankIcon = 0xEA84;
 
 struct Disc {
     bool ntsc;
@@ -113,6 +130,7 @@ struct Disc {
     std::uint32_t game_mode;          // g_game_mode (mode_freeze_init's and update_mode_freeze's)
     std::uint32_t frame_scale;        // frame_scale, scale_ticks' factor (float)
     std::uint32_t hud_chan_slots;     // hud_chan_slots: the HUD's 13 0x90-byte records
+    std::uint32_t hud_state;          // hud_state: the HUD's picture tables
     // --- Level 0's data ---
     std::uint32_t item_defs;
     std::uint32_t item_price;
@@ -162,6 +180,7 @@ inline Disc disc_for(bool ntsc) {
         d.game_mode = 0x0015F604u;
         d.frame_scale = 0x0015ED60u;
         d.hud_chan_slots = 0x00199B60u;
+        d.hud_state = 0x0019A3E8u;
         d.item_defs = 0x00179AC0u;
         d.item_price = 0x001C40B0u;
         d.slot_tables = 0x0015FAC0u;
@@ -205,6 +224,7 @@ inline Disc disc_for(bool ntsc) {
         d.game_mode = 0x0015F6E8u;
         d.frame_scale = 0x0015EE60u;
         d.hud_chan_slots = 0x00199C60u;
+        d.hud_state = 0x0019A4E8u;
         d.item_defs = 0x00179BC0u;
         d.item_price = 0x001C43B0u;
         d.slot_tables = 0x0015FB78u;

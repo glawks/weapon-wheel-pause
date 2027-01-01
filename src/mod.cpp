@@ -38,6 +38,7 @@
 #include "gc/rac1_shim.hpp"
 #include "layout.hpp"
 #include "overlay_label.hpp"
+#include "overlay_pictures.hpp"
 #include "mouse_wheel.hpp"
 
 
@@ -49,6 +50,7 @@ namespace rac1 = openrac::rac1;
 
 openrac::Mod* g_mod = nullptr;
 gcw::OverlayLabel g_label;
+gcw::OverlayPictures g_pictures;
 const eqs_wheel_service_v1* eqs_page_service = nullptr;
 // EQS 2.0.2+: the player's "Use in-game font for page label" choice. Absent: keep Oxanium.
 const eqs_label_style_v1* eqs_label_style = nullptr;
@@ -385,6 +387,10 @@ void connect_game(openrac::Mod& mod, bool ntsc) {
         g_label.clear();
         clear_small_label();
     };
+    g.keep_picture = [](const gc::HudPicture& picture) { return g_pictures.keep(picture); };
+    g.show_pictures = [m, ntsc](const std::vector<gc::ShownPicture>& pictures) {
+        g_pictures.show(pictures, m->memory().read<std::int32_t>(m->relocate(ntsc ? 0x0013E504u : 0x0013E604u)));
+    };
     g.log = [m](const char* what) { m->warn(std::string("Weapon Wheel Pause: ") + what); };
     g.info = [m](const char* what) { m->info(std::string("Weapon Wheel Pause: ") + what); };
 }
@@ -401,6 +407,7 @@ void load(openrac::Mod& mod) {
     connect_game(mod, ntsc);
     read_settings(mod);
     g_label.init(mod);
+    g_pictures.init(mod);
     if (mod.has_services()) {
         owner_registered = mod.provide(WWP_WHEEL_SERVICE, EQS_WHEEL_SERVICE_VERSION, wheel_owner);
         if (owner_registered) {
@@ -434,6 +441,7 @@ void load(openrac::Mod& mod) {
     });
     mod.on_frame([] {
         age_small_label();
+        g_pictures.frame();
         const auto status = g_mod->play_status();
         if (g_mod->loaded_level() < 0 ||
             (status.phase != OPENRAC_PLAY_PLAYING && status.phase != OPENRAC_PLAY_MENU))
